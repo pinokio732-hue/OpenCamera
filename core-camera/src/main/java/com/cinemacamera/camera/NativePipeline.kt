@@ -1,0 +1,80 @@
+package com.cinemacamera.camera
+
+import android.view.Surface
+import java.nio.ByteBuffer
+
+/**
+ * JNI facade over the C++ pipeline: preallocated RAW16 ring buffer (off the
+ * JVM heap), a persistent GL render thread that debayers every frame once and
+ * draws it to both the viewfinder (letterboxed, with scopes) and the HEVC
+ * encoder input surface, plus a CPU waveform sampler.
+ *
+ * Threading contract: [pushFrame] is called from the single ImageReader
+ * thread; everything else from the engine's coroutine context. All EGL/GL
+ * work happens on the native render thread.
+ */
+object NativePipeline {
+
+    const val WAVEFORM_COLS = 240
+    const val WAVEFORM_ROWS = 128
+
+    init {
+        System.loadLibrary("cinemapipeline")
+    }
+
+    /**
+     * First call allocates the ring and starts the render thread. Subsequent
+     * calls reconfigure for a new sensor — only valid while the camera stream
+     * is stopped.
+     */
+    external fun init(
+        width: Int,
+        height: Int,
+        ringSlots: Int,
+        whiteLevel: Int,
+        blackLevel: Int,
+        cfaPattern: Int,
+    ): Boolean
+
+    /** Copy one RAW16 frame into the ring. False = ring full, frame dropped. */
+    external fun pushFrame(buffer: ByteBuffer, rowStrideBytes: Int, timestampNs: Long): Boolean
+
+    /** Attach/detach the viewfinder surface (null detaches). */
+    external fun setPreviewSurface(surface: Surface?)
+
+    /**
+     * Viewfinder + encode look. logProfile: 0 CINE_FLAT, 1 CINE_STD, 2 REC709.
+     * Scope overlays (falseColor/zebras/peaking) affect the viewfinder only.
+     */
+    external fun setLook(
+        logProfile: Int,
+        falseColor: Boolean,
+        zebras: Boolean,
+        zebraHi: Float,
+        peaking: Boolean,
+        peakGain: Float,
+        waveform: Boolean,
+    )
+
+    /**
+     * Copy the latest waveform ([WAVEFORM_COLS] x [WAVEFORM_ROWS], row 0 =
+     * 0 IRE) into [out]. Returns a sequence number; unchanged = no new data.
+     */
+    external fun getWaveform(out: ByteArray): Long
+
+    /** Start HEVC encode of the live stream. */
+    external fun startEncoder(
+        path: String,
+        outWidth: Int,
+        outHeight: Int,
+        fps: Int,
+        bitrateBps: Int,
+    ): Boolean
+
+    /** Stop encode, finalize the MP4. Returns frames written. */
+    external fun stopEncoder(): Long
+
+    external fun framesEncoded(): Long
+    external fun framesDropped(): Long
+    external fun release()
+}

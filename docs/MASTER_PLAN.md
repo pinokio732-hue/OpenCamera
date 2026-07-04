@@ -1,0 +1,81 @@
+# Master Implementation Plan (V4 → V10 + Remote Controller)
+
+Status legend: ✅ done · 🔨 in progress · ⬜ planned
+
+V1–V3 (RAW pipeline, CFR, cinema UI, scopes, presets, basic ramps) shipped 2026-07-04.
+
+## Step 0 — Open-source scaffolding ✅
+git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
+
+## Step 1 — V4: ACES color science ⬜
+- IDT built from the sensor's `SENSOR_COLOR_TRANSFORM1/2` + `SENSOR_CALIBRATION_TRANSFORM` →
+  camera RGB → CIE XYZ → ACES AP1 matrix, computed in Kotlin, uploaded as a shader uniform.
+- New log profile `ACES_CCT` (ACEScct encode) alongside CINE_FLAT/CINE_STD/REC709.
+- Live 3D LUT preview: parse `.cube` files (Kotlin), upload as GLES3 3D texture, applied
+  preview-only (recording stays flat log). LUT picker in LENS panel (from `filesDir/luts`
+  + SAF import).
+
+## Step 2 — Automation Engine (keyframe timeline foundation) ⬜
+- Replace single `rampJob` with a multi-track `AutomationEngine` in core-domain/core-camera:
+  tracks (FOCUS, ISO, SHUTTER, ZOOM, later GIMBAL_PAN/TILT), each a list of keyframes
+  `(timeMs, value, easing)`. 30Hz evaluator drives `dyn*` overrides; tracks run concurrently.
+- `Sequence` model serializable to JSON (schema-versioned) — the same format the laptop
+  timeline editor edits.
+- Trigger modes: manual, on-record-start (armed), remote.
+- MOVE panel gains "arm sequence on record" and sequence save/load.
+
+## Step 3 — V5: Gimbal moves & waypoints ⬜
+- `GimbalDriver` interface (attitude control, waypoints) in core-domain; HID reality: Osmo
+  Mobile exposes no motor control over HID, so ship (a) `VirtualGimbal` — digital pan/tilt via
+  SCALER_CROP_REGION offsets inside open-gate headroom, fully waypoint-programmable, and
+  (b) a documented driver extension point for BLE-controllable gimbals (mod hook).
+- Waypoint tracks integrate as GIMBAL_PAN/TILT automation tracks; repeatable move profiles
+  saved as sequences.
+
+## Step 4 — V6: Audio, timecode & sync ⬜
+- AudioRecord 48kHz (float where supported, USB-C mics via standard audio HAL), AAC track
+  added to the native muxer; RECORD_AUDIO permission.
+- VU meters with peak hold in UI; headphone passthrough monitor toggle.
+- `TimecodeSource` interface: internal free-run/time-of-day SMPTE generator now, BLE boxes
+  (Tentacle-style) as pluggable drivers later. TC stamped into gcsv header + MP4 metadata +
+  slate overlay.
+
+## Step 5 — V7: Open gate & anamorphic ⬜
+- Already recording full 4:3 sensor; add aspect-ratio framing guides presets (16:9, 2.39, 9:16)
+  and crop metadata.
+- Anamorphic de-squeeze (1.33×/1.55×/custom) as preview-shader horizontal scale + pixel-aspect
+  metadata note in sidecar.
+
+## Step 6 — V8: Subject tracking & auto-framing ⬜
+- `SubjectTracker` interface; default impl: lightweight native template/CSRT-style tracker on
+  downscaled luma from the existing waveform tap (no OpenCV dependency).
+- PID loop drives `GimbalDriver` (VirtualGimbal digital reframe by default; real gimbal if a
+  modded driver provides it). Composition offset: center / left-third / right-third.
+
+## Step 7 — V9: Pro data & file management ⬜
+- Direct-to-SSD: SAF tree picker for USB-C drives, muxer opens via fd (`AMediaMuxer` fd ctor).
+- Bitrate ladder up to 400 Mbps 10-bit HEVC (Main10 when codec supports).
+- Slate: Scene/Take/Roll UI pre-roll, injected into MP4 metadata + JSON sidecar; auto-increment
+  take numbers; file naming `ROLL_SCENE_TAKE`.
+
+## Step 8 — V10: Remote controller, monitor & cloud ⬜
+- Embedded HTTP+WebSocket server (Ktor CIO) in `core-remote` module, serving a single-page
+  web app from assets.
+- Security: pairing PIN shown on phone → token exchange (HMAC session tokens), all endpoints
+  authenticated; optional TLS with generated self-signed cert.
+- Full API: settings, record start/stop (remote trigger), scopes data, sequence CRUD,
+  transport state, file listing/download.
+- Timeline editor in the web app: multi-track keyframes (focus A/B pulls, exposure, zoom,
+  gimbal), drag handles, easing per keyframe, "play on record" arming — edits the same JSON
+  `Sequence` schema as Step 2.
+- Director's monitor: MJPEG-over-WebSocket live preview (LUT applied) first; WebRTC upgrade
+  path documented.
+- Proxy upload hook: `UploadTarget` interface + generic S3-compatible/WebDAV impl (Frame.io
+  requires account-specific API; left as a documented mod hook).
+
+## Nice-to-haves (added as we go)
+- Media browser / shot log in app (play back takes, gcsv sample count check).
+- RGB histogram + vectorscope shader modes.
+- Preset schema versioning & migration.
+- Battery/thermal/storage HUD with rec-safe warnings.
+- Crash-safe muxer recovery note (moov recovery guidance).

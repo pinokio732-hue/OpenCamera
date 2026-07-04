@@ -1,0 +1,71 @@
+package com.cinemacamera.domain
+
+import android.view.Surface
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Hardware-facing camera pipeline. Implementations own the Camera2 session,
+ * the native ring buffer, GPU debayer and video encoder. No UI types leak in
+ * besides the preview [Surface], which is optional: the RAW stream runs with
+ * or without a preview attached.
+ */
+interface CameraEngine {
+    val state: StateFlow<EngineState>
+    val stats: StateFlow<StreamStats>
+
+    /** All RAW-capable sensors found at [initialize], hidden ids included. */
+    val sensors: StateFlow<List<SensorInfo>>
+
+    /** The active capture configuration. */
+    val settings: StateFlow<CaptureSettings>
+
+    /** Interrogate the camera HAL and pick the best RAW-capable sensor. */
+    suspend fun initialize(): ProbeReport
+
+    /** Open the camera and start the continuous RAW_SENSOR stream. */
+    suspend fun startStream(previewSurface: Surface?)
+
+    suspend fun stopStream()
+
+    /** Begin debayer + encode of the live RAW stream into [target].videoFile. */
+    suspend fun startRecording(target: RecordingTarget)
+
+    /** Stop encoding. Returns null if not recording. */
+    suspend fun stopRecording(): RecordingResult?
+
+    /** Sensor timestamp (ns, elapsedRealtime clock) of the first recorded frame; 0 if unknown. */
+    fun firstRecordedFrameTimestampNs(): Long
+
+    /**
+     * Apply a new configuration. Sensor/size/fps changes restart the stream;
+     * exposure, focus, log and processing toggles apply live.
+     */
+    suspend fun applySettings(new: CaptureSettings)
+
+    /**
+     * Attach/detach the viewfinder. The preview is rendered by the engine's
+     * own GPU pipeline from the RAW stream (never a HAL YUV stream), so it
+     * shows exactly what will be recorded — open gate, log or scope looks.
+     */
+    fun setPreviewSurface(surface: Surface?)
+
+    /** Live-configure viewfinder scopes: false color, zebras, peaking, waveform. */
+    fun setScopeConfig(config: ScopeConfig)
+
+    /** Latest waveform, or null if none computed yet. Poll while displayed. */
+    fun getWaveform(): WaveformData?
+
+    /** A→B focus pull over [durationMs] with smooth easing. Diopters. */
+    fun startFocusPull(fromDiopters: Float, toDiopters: Float, durationMs: Long)
+
+    /** Stepless exposure ramp to the target ISO/shutter over [durationMs]. */
+    fun startExposureRamp(toIso: Int, toShutterNs: Long, durationMs: Long)
+
+    /** Digital dolly-zoom ramp (CONTROL_ZOOM_RATIO) over [durationMs]. */
+    fun startZoomRamp(fromRatio: Float, toRatio: Float, durationMs: Long)
+
+    /** Cancel any running focus/exposure/zoom ramp. */
+    fun cancelRamps()
+
+    fun close()
+}
