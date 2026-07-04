@@ -67,5 +67,32 @@ interface CameraEngine {
     /** Cancel any running focus/exposure/zoom ramp. */
     fun cancelRamps()
 
+    /** Current CONTROL_ZOOM_RATIO override (live ramp/sequence value), 1x if none active. */
+    fun currentZoomRatio(): Float
+
+    // --- Step 2: multi-track keyframe automation --------------------------
+
+    /** The sequence currently loaded into the engine, or null. */
+    val activeSequence: StateFlow<Sequence?>
+
+    val sequenceTransport: StateFlow<SequenceTransport>
+
+    /** Playback position within [activeSequence], 0 when idle. */
+    val sequencePositionMs: StateFlow<Long>
+
+    /** Whether the loaded sequence should auto-play when recording starts. */
+    val sequenceArmed: StateFlow<Boolean>
+
+    /** Load (or, with null, unload) the sequence driven by playSequence(). */
+    fun loadSequence(seq: Sequence?)
+
+    /** Play [activeSequence] from t=0. Cancels any single ramp in progress. */
+    fun playSequence()
+
+    /** Stop sequence playback, leaving current dynamic values in place. */
+    fun stopSequence()
+
+    fun armSequence(armed: Boolean)
+
     fun close()
 }

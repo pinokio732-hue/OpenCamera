@@ -4,10 +4,15 @@ Status legend: ✅ done · 🔨 in progress · ⬜ planned
 
 V1–V3 (RAW pipeline, CFR, cinema UI, scopes, presets, basic ramps) shipped 2026-07-04.
 
+> **Scope note (2026-07-04):** all gimbal *control* features are cut — the Osmo Mobile HID
+> link exposes no motor control, so waypoints/PID-to-gimbal were speculative. Camera moves
+> are digital (crop-region pan/tilt + zoom). The gimbal record button (HID key events) stays.
+> `GimbalDriver`-style hooks remain a documented mod point only.
+
 ## Step 0 — Open-source scaffolding ✅
 git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 
-## Step 1 — V4: ACES color science ⬜
+## Step 1 — V4: ACES color science ✅
 - IDT built from the sensor's `SENSOR_COLOR_TRANSFORM1/2` + `SENSOR_CALIBRATION_TRANSFORM` →
   camera RGB → CIE XYZ → ACES AP1 matrix, computed in Kotlin, uploaded as a shader uniform.
 - New log profile `ACES_CCT` (ACEScct encode) alongside CINE_FLAT/CINE_STD/REC709.
@@ -15,22 +20,21 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
   preview-only (recording stays flat log). LUT picker in LENS panel (from `filesDir/luts`
   + SAF import).
 
-## Step 2 — Automation Engine (keyframe timeline foundation) ⬜
+## Step 2 — Automation Engine (keyframe timeline foundation) 🔨
 - Replace single `rampJob` with a multi-track `AutomationEngine` in core-domain/core-camera:
-  tracks (FOCUS, ISO, SHUTTER, ZOOM, later GIMBAL_PAN/TILT), each a list of keyframes
-  `(timeMs, value, easing)`. 30Hz evaluator drives `dyn*` overrides; tracks run concurrently.
+  tracks (FOCUS, ISO, SHUTTER, ZOOM), each a list of keyframes `(timeMs, value, easing)`.
+  30Hz evaluator drives `dyn*` overrides; tracks run concurrently.
 - `Sequence` model serializable to JSON (schema-versioned) — the same format the laptop
   timeline editor edits.
 - Trigger modes: manual, on-record-start (armed), remote.
 - MOVE panel gains "arm sequence on record" and sequence save/load.
 
-## Step 3 — V5: Gimbal moves & waypoints ⬜
-- `GimbalDriver` interface (attitude control, waypoints) in core-domain; HID reality: Osmo
-  Mobile exposes no motor control over HID, so ship (a) `VirtualGimbal` — digital pan/tilt via
-  SCALER_CROP_REGION offsets inside open-gate headroom, fully waypoint-programmable, and
-  (b) a documented driver extension point for BLE-controllable gimbals (mod hook).
-- Waypoint tracks integrate as GIMBAL_PAN/TILT automation tracks; repeatable move profiles
-  saved as sequences.
+## Step 3 — Refinement pass ⬜
+- MOVE panel params survive panel close (hoist out of local remember state).
+- `RecordingResult.imuSampleCount` reported correctly; frame-count vs IMU sanity check.
+- Clips registered with MediaStore so takes show in gallery/file pickers.
+- Battery / thermal / storage-remaining HUD with record-safe warnings.
+- In-app media browser: list takes, play back, show gcsv sample count.
 
 ## Step 4 — V6: Audio, timecode & sync ⬜
 - AudioRecord 48kHz (float where supported, USB-C mics via standard audio HAL), AAC track
@@ -46,13 +50,11 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 - Anamorphic de-squeeze (1.33×/1.55×/custom) as preview-shader horizontal scale + pixel-aspect
   metadata note in sidecar.
 
-## Step 6 — V8: Subject tracking & auto-framing ⬜
-- `SubjectTracker` interface; default impl: lightweight native template/CSRT-style tracker on
-  downscaled luma from the existing waveform tap (no OpenCV dependency).
-- PID loop drives `GimbalDriver` (VirtualGimbal digital reframe by default; real gimbal if a
-  modded driver provides it). Composition offset: center / left-third / right-third.
+## ~~V8: Subject tracking & auto-framing~~ — CUT (2026-07-04)
+Cut with the gimbal scope; tracking without motorized framing wasn't worth the complexity.
+A `SubjectTracker` interface remains a documented mod point only.
 
-## Step 7 — V9: Pro data & file management ⬜
+## Step 6 — V9: Pro data & file management ⬜
 - Direct-to-SSD: SAF tree picker for USB-C drives, muxer opens via fd (`AMediaMuxer` fd ctor).
 - Bitrate ladder up to 400 Mbps 10-bit HEVC (Main10 when codec supports).
 - Slate: Scene/Take/Roll UI pre-roll, injected into MP4 metadata + JSON sidecar; auto-increment

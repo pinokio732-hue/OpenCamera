@@ -20,6 +20,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import com.cinemacamera.domain.AutoTrackKind
 import com.cinemacamera.domain.CameraEngine
 import com.cinemacamera.domain.CaptureSettings
 import com.cinemacamera.domain.EnginePhase
@@ -30,6 +31,8 @@ import com.cinemacamera.domain.RawSize
 import com.cinemacamera.domain.RecordingResult
 import com.cinemacamera.domain.RecordingTarget
 import com.cinemacamera.domain.ScopeConfig
+import com.cinemacamera.domain.Sequence
+import com.cinemacamera.domain.SequenceTransport
 import com.cinemacamera.domain.SensorInfo
 import com.cinemacamera.domain.StreamStats
 import com.cinemacamera.domain.WaveformData
@@ -98,6 +101,7 @@ class Camera2Engine @Inject constructor(
     private var recordingTarget: RecordingTarget? = null
     private var statsJob: Job? = null
     private var rampJob: Job? = null
+    private var sequenceJob: Job? = null
     private var nativeReady = false
     private val waveformBuf = ByteArray(NativePipeline.WAVEFORM_COLS * NativePipeline.WAVEFORM_ROWS)
     private var lastWaveformSeq = -1L
@@ -107,6 +111,15 @@ class Camera2Engine @Inject constructor(
     @Volatile private var dynShutterNs: Long? = null
     @Volatile private var dynFocus: Float? = null
     @Volatile private var dynZoom: Float = 1f
+
+    private val _activeSequence = MutableStateFlow<Sequence?>(null)
+    override val activeSequence: StateFlow<Sequence?> = _activeSequence
+    private val _sequenceTransport = MutableStateFlow(SequenceTransport.IDLE)
+    override val sequenceTransport: StateFlow<SequenceTransport> = _sequenceTransport
+    private val _sequencePositionMs = MutableStateFlow(0L)
+    override val sequencePositionMs: StateFlow<Long> = _sequencePositionMs
+    private val _sequenceArmed = MutableStateFlow(false)
+    override val sequenceArmed: StateFlow<Boolean> = _sequenceArmed
 
     override suspend fun initialize(): ProbeReport = withContext(Dispatchers.Default) {
         _state.value = EngineState(EnginePhase.INITIALIZING)
@@ -546,10 +559,13 @@ class Camera2Engine @Inject constructor(
         rampJob = null
     }
 
+    override fun currentZoomRatio(): Float = dynZoom
+
     private class RampHandle(val job: Job)
 
     private fun runRamp(durationMs: Long, step: (Float) -> Unit): RampHandle {
         rampJob?.cancel()
+        sequenceJob?.cancel()
         val job = scope.launch {
             val start = System.nanoTime()
             while (isActive) {
@@ -575,6 +591,85 @@ class Camera2Engine @Inject constructor(
     }
 
     private fun smooth(t: Float): Float = t * t * (3f - 2f * t)
+
+    // --- Step 2: multi-track sequences ------------------------------------
+
+    override fun loadSequence(seq: Sequence?) {
+        if (_sequenceTransport.value == SequenceTransport.RUNNING) stopSequence()
+        _activeSequence.value = seq
+    }
+
+    override fun playSequence() {
+        val seq = _activeSequence.value ?: return
+        cancelRamps()
+        sequenceJob?.cancel()
+        _sequenceTransport.value = SequenceTransport.RUNNING
+        val job = scope.launch {
+            val start = System.nanoTime()
+            while (isActive) {
+                val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+                val pos = elapsedMs.coerceAtMost(seq.durationMs)
+                _sequencePositionMs.value = pos
+                applySequenceValues(seq, pos)
+                updateRepeating()
+                if (elapsedMs >= seq.durationMs) break
+                delay(33)
+            }
+        }
+        sequenceJob = job
+        scope.launch {
+            job.join()
+            if (!job.isCancelled) {
+                bakeSequenceFinal(seq)
+                updateRepeating()
+            }
+            _sequenceTransport.value = SequenceTransport.IDLE
+            _sequencePositionMs.value = 0L
+        }
+    }
+
+    override fun stopSequence() {
+        sequenceJob?.cancel()
+        sequenceJob = null
+    }
+
+    override fun armSequence(armed: Boolean) {
+        _sequenceArmed.value = armed
+    }
+
+    /** Evaluate every track in [seq] at [elapsedMs] and write the dyn* overrides. */
+    private fun applySequenceValues(seq: Sequence, elapsedMs: Long) {
+        val values = AutomationEngine.evaluate(seq, elapsedMs)
+        values[AutoTrackKind.FOCUS]?.let { dynFocus = it.toFloat() }
+        values[AutoTrackKind.ISO]?.let { dynIso = it.toInt() }
+        values[AutoTrackKind.SHUTTER_NS]?.let { dynShutterNs = it.toLong() }
+        values[AutoTrackKind.ZOOM]?.let { dynZoom = it.toFloat() }
+    }
+
+    /** Bake the final dyn* values a completed sequence produced into [_settings]. */
+    private fun bakeSequenceFinal(seq: Sequence) {
+        val kinds = seq.tracks.map { it.kind }.toSet()
+        if (AutoTrackKind.FOCUS in kinds) {
+            val f = dynFocus
+            dynFocus = null
+            if (f != null) _settings.value = _settings.value.copy(focusDiopters = f)
+        }
+        if (AutoTrackKind.ISO in kinds || AutoTrackKind.SHUTTER_NS in kinds) {
+            val iso = dynIso
+            val shutter = dynShutterNs
+            dynIso = null; dynShutterNs = null
+            val exp = _settings.value.exposure
+            _settings.value = _settings.value.copy(
+                exposure = exp.copy(
+                    auto = false,
+                    iso = iso ?: exp.iso,
+                    shutterNs = shutter ?: exp.effectiveShutterNs(_settings.value.fps),
+                ),
+            )
+        }
+        // ZOOM has no CaptureSettings field; final value stays live in dynZoom,
+        // matching startZoomRamp's onDone.
+    }
 
     // --- Recording -------------------------------------------------------
 
@@ -641,10 +736,12 @@ class Camera2Engine @Inject constructor(
         }
         recording = true
         _state.value = _state.value.copy(phase = EnginePhase.RECORDING)
+        if (_sequenceArmed.value && _activeSequence.value != null) playSequence()
     }
 
     override suspend fun stopRecording(): RecordingResult? {
         if (!recording) return null
+        if (_sequenceArmed.value && _sequenceTransport.value == SequenceTransport.RUNNING) stopSequence()
         recording = false
         val target = recordingTarget ?: return null
         val frames = withContext(Dispatchers.IO) { NativePipeline.stopEncoder() }
@@ -664,6 +761,7 @@ class Camera2Engine @Inject constructor(
 
     private suspend fun stopStreamInternal() {
         cancelRamps()
+        stopSequence()
         runCatching { session?.stopRepeating() }
         session?.close(); session = null
         closeDevice()

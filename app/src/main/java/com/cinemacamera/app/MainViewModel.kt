@@ -15,6 +15,8 @@ import com.cinemacamera.domain.Preset
 import com.cinemacamera.domain.ProbeReport
 import com.cinemacamera.domain.RecordingTarget
 import com.cinemacamera.domain.ScopeConfig
+import com.cinemacamera.domain.Sequence
+import com.cinemacamera.domain.SequenceTransport
 import com.cinemacamera.domain.WaveformData
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -42,6 +44,7 @@ class MainViewModel @Inject constructor(
     val gimbal: GimbalLink,
     private val presetsRepo: PresetsRepository,
     private val lutRepo: LutRepository,
+    private val sequencesRepo: SequencesRepository,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -57,6 +60,7 @@ class MainViewModel @Inject constructor(
     val waveform = MutableStateFlow<WaveformData?>(null)
     val presets = MutableStateFlow<List<Preset>>(emptyList())
     val lutNames = MutableStateFlow<List<String>>(emptyList())
+    val sequences = MutableStateFlow<List<Sequence>>(emptyList())
 
     /** A/B focus marks for programmable pulls (diopters). */
     val focusA = MutableStateFlow<Float?>(null)
@@ -72,6 +76,7 @@ class MainViewModel @Inject constructor(
         }
         presets.value = presetsRepo.list()
         lutNames.value = lutRepo.list()
+        sequences.value = sequencesRepo.list()
         viewModelScope.launch {
             engine.settings.map { it.previewLutName }.distinctUntilChanged().collect { applyLut(it) }
         }
@@ -207,6 +212,46 @@ class MainViewModel @Inject constructor(
         engine.startZoomRamp(from, to, durationMs)
 
     fun cancelRamps() = engine.cancelRamps()
+
+    // --- Step 2: multi-track sequences ------------------------------------
+
+    val activeSequence: StateFlow<Sequence?> = engine.activeSequence
+    val sequenceTransport: StateFlow<SequenceTransport> = engine.sequenceTransport
+    val sequencePositionMs: StateFlow<Long> = engine.sequencePositionMs
+    val sequenceArmed: StateFlow<Boolean> = engine.sequenceArmed
+
+    /** Current focus/iso/shutter/zoom, for "add keyframe at current values" builders. */
+    data class KeyframeSnapshot(val focusDiopters: Float, val iso: Int, val shutterNs: Long, val zoomRatio: Float)
+
+    fun captureKeyframeSnapshot(): KeyframeSnapshot {
+        val s = engine.settings.value
+        return KeyframeSnapshot(
+            focusDiopters = if (s.focusDiopters >= 0f) s.focusDiopters else 0f,
+            iso = s.exposure.iso,
+            shutterNs = s.exposure.effectiveShutterNs(s.fps),
+            zoomRatio = engine.currentZoomRatio(),
+        )
+    }
+
+    fun saveSequence(seq: Sequence) {
+        if (seq.name.isBlank()) return
+        sequencesRepo.save(seq)
+        sequences.value = sequencesRepo.list()
+        uiMessage.value = "Sequence \"${seq.name}\" saved"
+    }
+
+    fun deleteSequence(name: String) {
+        sequencesRepo.delete(name)
+        sequences.value = sequencesRepo.list()
+    }
+
+    fun loadSequence(seq: Sequence?) = engine.loadSequence(seq)
+
+    fun playSequence() = engine.playSequence()
+
+    fun stopSequence() = engine.stopSequence()
+
+    fun armSequence(armed: Boolean) = engine.armSequence(armed)
 
     // --- Recording ---------------------------------------------------------
 
