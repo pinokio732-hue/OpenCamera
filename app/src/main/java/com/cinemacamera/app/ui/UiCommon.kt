@@ -38,7 +38,7 @@ val RecordRed = Color(0xFFE53935)
 val PanelBg = Color(0xFF0A0A0A).copy(alpha = 0.92f)
 val StripBg = Color.Black.copy(alpha = 0.55f)
 
-enum class ActivePanel { NONE, LENS, MOVE, KIT }
+enum class ActivePanel { NONE, LENS, MOVE, KIT, CLIPS }
 
 @Composable
 fun OverlayText(text: String, modifier: Modifier = Modifier, color: Color = Color.White) {

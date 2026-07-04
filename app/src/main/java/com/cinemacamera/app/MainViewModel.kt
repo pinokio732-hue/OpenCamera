@@ -1,8 +1,19 @@
 package com.cinemacamera.app
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.PowerManager
+import android.os.StatFs
+import android.provider.MediaStore
+import android.util.Log
 import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cinemacamera.camera.NativePipeline
@@ -37,6 +48,41 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Ramp/builder params from [com.cinemacamera.app.ui.ProMovesPanel], hoisted here so
+ * they survive the panel being closed and reopened (was lost `remember` state).
+ */
+class ProMovesUiState {
+    var pullDurationS by mutableFloatStateOf(3.5f)
+
+    var zoomFrom by mutableFloatStateOf(1.0f)
+    var zoomTo by mutableFloatStateOf(2.0f)
+    var zoomDurationS by mutableFloatStateOf(3.5f)
+
+    var targetIso by mutableFloatStateOf(100f)
+    var targetAngle by mutableFloatStateOf(180f)
+    var rampDurationS by mutableFloatStateOf(3.5f)
+
+    var seqName by mutableStateOf("")
+    var seqDurationS by mutableFloatStateOf(5f)
+    var selectedBuildTrack by mutableIntStateOf(0)
+    var seqFocusA by mutableStateOf<Float?>(null)
+    var seqFocusB by mutableStateOf<Float?>(null)
+    var isoA by mutableStateOf<Int?>(null)
+    var isoB by mutableStateOf<Int?>(null)
+    var shutterA by mutableStateOf<Long?>(null)
+    var shutterB by mutableStateOf<Long?>(null)
+    var zoomA by mutableStateOf<Float?>(null)
+    var zoomB by mutableStateOf<Float?>(null)
+}
+
+/** Battery/thermal/storage snapshot for the status HUD, refreshed every 5s. */
+data class DeviceHealth(
+    val batteryPct: Int = -1,
+    val thermalStatus: String = "OK",
+    val freeStorageGb: Float = -1f,
+)
+
 @HiltViewModel
 class MainViewModel @Inject constructor(
     val engine: CameraEngine,
@@ -66,6 +112,12 @@ class MainViewModel @Inject constructor(
     val focusA = MutableStateFlow<Float?>(null)
     val focusB = MutableStateFlow<Float?>(null)
 
+    /** Hoisted MOVE panel state: survives the panel closing/reopening. */
+    val proMoves = ProMovesUiState()
+
+    /** Battery/thermal/storage HUD snapshot, polled every 5s. */
+    val deviceHealth = MutableStateFlow(DeviceHealth())
+
     private var permissionsGranted = false
     private var streamStarted = false
     private var waveformJob: Job? = null
@@ -80,6 +132,42 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             engine.settings.map { it.previewLutName }.distinctUntilChanged().collect { applyLut(it) }
         }
+        viewModelScope.launch {
+            while (true) {
+                deviceHealth.value = readDeviceHealth()
+                delay(5_000)
+            }
+        }
+    }
+
+    private fun clipsDir(): File = File(context.getExternalFilesDir(null), "clips")
+
+    private fun readDeviceHealth(): DeviceHealth {
+        val batteryPct = runCatching {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        }.getOrDefault(-1)
+
+        val thermalStatus = runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            when (pm?.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE,
+                PowerManager.THERMAL_STATUS_LIGHT -> "OK"
+                PowerManager.THERMAL_STATUS_MODERATE -> "WARM"
+                PowerManager.THERMAL_STATUS_SEVERE -> "HOT"
+                PowerManager.THERMAL_STATUS_CRITICAL,
+                PowerManager.THERMAL_STATUS_EMERGENCY,
+                PowerManager.THERMAL_STATUS_SHUTDOWN -> "CRIT"
+                else -> "OK"
+            }
+        }.getOrDefault("OK")
+
+        val freeStorageGb = runCatching {
+            val dir = clipsDir().apply { mkdirs() }
+            StatFs(dir.absolutePath).availableBytes / (1024f * 1024f * 1024f)
+        }.getOrDefault(-1f)
+
+        return DeviceHealth(batteryPct, thermalStatus, freeStorageGb)
     }
 
     /** Once-only: kicks off HW probing, gimbal link, and the RAW stream. */
@@ -259,12 +347,18 @@ class MainViewModel @Inject constructor(
         if (isRecording.value) {
             viewModelScope.launch {
                 val res = engine.stopRecording()
-                val imu = motion.stopSession()
-                uiMessage.value = "Saved ${res?.videoFile?.name} (${res?.frameCount} frames, $imu IMU rows)"
+                val imuSamples = motion.stopSession()
+                if (res == null) {
+                    uiMessage.value = "Stop failed: not recording"
+                    return@launch
+                }
+                val take = res.videoFile.nameWithoutExtension
+                val warn = if (imuSamples == 0L && res.frameCount > 0) " — WARNING: no IMU sync data" else ""
+                uiMessage.value = "$take: ${res.frameCount} frames, $imuSamples IMU samples$warn"
             }
         } else {
             viewModelScope.launch {
-                val clipsDir = File(context.getExternalFilesDir(null), "clips")
+                val clipsDir = clipsDir()
                 clipsDir.mkdirs()
                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val videoFile = File(clipsDir, "TAKE_$timestamp.mp4")
@@ -287,6 +381,55 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    // --- Media browser (CLIPS panel) ----------------------------------------
+
+    /** Directory recorded clips (mp4 + gcsv) land in. Exposed for the CLIPS panel. */
+    fun clipsDirectory(): File = clipsDir()
+
+    /**
+     * Stream-copies a clip into the public gallery (Movies/CinemaCamera) via a
+     * proper MediaStore insert (IS_PENDING handshake). The original stays put.
+     * Returns true on success; also surfaces the result via [uiMessage].
+     */
+    suspend fun exportClipToGallery(videoFile: File): Boolean = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val result = runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, videoFile.name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CinemaCamera")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("MediaStore insert returned null")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    videoFile.inputStream().use { it.copyTo(out) }
+                } ?: error("openOutputStream returned null")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null) // don't leave a pending ghost entry
+                throw e
+            }
+        }
+        withContext(Dispatchers.Main) {
+            result.onSuccess {
+                uiMessage.value = "Exported ${videoFile.name} to Movies/CinemaCamera"
+            }.onFailure { e ->
+                Log.w("MainViewModel", "Export failed for ${videoFile.name}", e)
+                uiMessage.value = "Export failed: ${e.message}"
+            }
+        }
+        result.isSuccess
+    }
+
+    /** Deletes a take's mp4 + gcsv (if present) and refreshes the clips listing. */
+    fun deleteClip(videoFile: File) {
+        videoFile.delete()
+        File(videoFile.parentFile, videoFile.nameWithoutExtension + ".gcsv").delete()
+        uiMessage.value = "Deleted ${videoFile.nameWithoutExtension}"
     }
 
     /** Delegates hardware key events to the gimbal link's HID record trigger. */

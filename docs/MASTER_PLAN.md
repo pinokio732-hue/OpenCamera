@@ -20,7 +20,7 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
   preview-only (recording stays flat log). LUT picker in LENS panel (from `filesDir/luts`
   + SAF import).
 
-## Step 2 — Automation Engine (keyframe timeline foundation) 🔨
+## Step 2 — Automation Engine (keyframe timeline foundation) ✅
 - Replace single `rampJob` with a multi-track `AutomationEngine` in core-domain/core-camera:
   tracks (FOCUS, ISO, SHUTTER, ZOOM), each a list of keyframes `(timeMs, value, easing)`.
   30Hz evaluator drives `dyn*` overrides; tracks run concurrently.
@@ -29,10 +29,11 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 - Trigger modes: manual, on-record-start (armed), remote.
 - MOVE panel gains "arm sequence on record" and sequence save/load.
 
-## Step 3 — Refinement pass ⬜
+## Step 3 — Refinement pass ✅
 - MOVE panel params survive panel close (hoist out of local remember state).
 - `RecordingResult.imuSampleCount` reported correctly; frame-count vs IMU sanity check.
-- Clips registered with MediaStore so takes show in gallery/file pickers.
+- Per-clip EXPORT to gallery (MediaStore `IS_PENDING` handshake — Android 16 rejects
+  direct `_data` inserts, so no auto-registration on stop).
 - Battery / thermal / storage-remaining HUD with record-safe warnings.
 - In-app media browser: list takes, play back, show gcsv sample count.
 

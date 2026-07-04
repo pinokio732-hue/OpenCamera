@@ -51,6 +51,7 @@ fun CameraScreen(viewModel: MainViewModel) {
         val scopeConfig by viewModel.scopeConfig.collectAsState()
         val waveform by viewModel.waveform.collectAsState()
         val settings by viewModel.engine.settings.collectAsState()
+        val deviceHealth by viewModel.deviceHealth.collectAsState()
 
         var chromeVisible by remember { mutableStateOf(true) }
         var activePanel by remember { mutableStateOf(ActivePanel.NONE) }
@@ -140,6 +141,7 @@ fun CameraScreen(viewModel: MainViewModel) {
                     sampleCount = sampleCount,
                     isRecording = isRecording,
                     uiMessage = uiMessage,
+                    deviceHealth = deviceHealth,
                 )
             }
 
@@ -180,6 +182,9 @@ fun CameraScreen(viewModel: MainViewModel) {
                 ActivePanel.KIT -> Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                     PresetsPanel(viewModel = viewModel, onClose = { activePanel = ActivePanel.NONE })
                 }
+                ActivePanel.CLIPS -> Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                    ClipsPanel(viewModel = viewModel, onClose = { activePanel = ActivePanel.NONE })
+                }
                 ActivePanel.NONE -> {}
             }
         }
@@ -197,6 +202,7 @@ private fun StatusStrip(
     sampleCount: Long,
     isRecording: Boolean,
     uiMessage: String?,
+    deviceHealth: com.cinemacamera.app.DeviceHealth,
 ) {
     Column(
         modifier = Modifier
@@ -238,6 +244,34 @@ private fun StatusStrip(
                 OverlayText(uiMessage, color = Color(0xFFFFEE58))
             }
         }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+            val battColor = when {
+                deviceHealth.batteryPct in 0..9 -> Color(0xFFE53935)
+                deviceHealth.batteryPct in 0..19 -> AmberAccent
+                else -> Color.White
+            }
+            OverlayText(
+                if (deviceHealth.batteryPct >= 0) "BATT ${deviceHealth.batteryPct}%" else "BATT --",
+                color = battColor,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            val thermColor = when (deviceHealth.thermalStatus) {
+                "CRIT" -> Color(0xFFE53935)
+                "HOT" -> AmberAccent
+                else -> Color.White
+            }
+            OverlayText("THERM ${deviceHealth.thermalStatus}", color = thermColor)
+            Spacer(modifier = Modifier.width(12.dp))
+            val storageColor = when {
+                deviceHealth.freeStorageGb in 0f..0.999f -> Color(0xFFE53935)
+                deviceHealth.freeStorageGb in 0f..4.999f -> AmberAccent
+                else -> Color.White
+            }
+            OverlayText(
+                if (deviceHealth.freeStorageGb >= 0f) "STOR %.1fGB".format(deviceHealth.freeStorageGb) else "STOR --",
+                color = storageColor,
+            )
+        }
     }
 }
 
@@ -263,6 +297,8 @@ private fun RightRailChips(
         RailChip("MOVE", activePanel == ActivePanel.MOVE) { onPanelSelected(ActivePanel.MOVE) }
         Spacer(modifier = Modifier.height(6.dp))
         RailChip("KIT", activePanel == ActivePanel.KIT) { onPanelSelected(ActivePanel.KIT) }
+        Spacer(modifier = Modifier.height(6.dp))
+        RailChip("CLIPS", activePanel == ActivePanel.CLIPS) { onPanelSelected(ActivePanel.CLIPS) }
     }
 }
 
