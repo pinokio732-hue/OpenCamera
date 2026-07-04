@@ -53,6 +53,8 @@ class PresetsRepository @Inject constructor(
             put("logProfile", s.logProfile.name)
             put("encodeFullRes", s.encodeFullRes)
             put("bitrateMbps", s.bitrateMbps)
+            put("acesIdt", s.acesIdt)
+            put("previewLutName", s.previewLutName ?: JSONObject.NULL)
             val t = s.processing
             put("noiseReduction", t.noiseReduction)
             put("edgeEnhancement", t.edgeEnhancement)
@@ -96,6 +98,9 @@ class PresetsRepository @Inject constructor(
                     .getOrDefault(LogProfile.CINE_FLAT),
                 encodeFullRes = o.optBoolean("encodeFullRes", false),
                 bitrateMbps = o.optInt("bitrateMbps", 120),
+                acesIdt = o.optBoolean("acesIdt", true),
+                previewLutName = if (o.isNull("previewLutName")) null
+                    else o.optString("previewLutName").takeIf { it.isNotEmpty() },
             ),
         )
     }

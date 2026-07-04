@@ -1,9 +1,11 @@
 package com.cinemacamera.app
 
 import android.content.Context
+import android.net.Uri
 import android.view.Surface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.cinemacamera.camera.NativePipeline
 import com.cinemacamera.domain.CameraEngine
 import com.cinemacamera.domain.CaptureSettings
 import com.cinemacamera.domain.EnginePhase
@@ -21,14 +23,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
@@ -36,6 +41,7 @@ class MainViewModel @Inject constructor(
     val motion: MotionCapture,
     val gimbal: GimbalLink,
     private val presetsRepo: PresetsRepository,
+    private val lutRepo: LutRepository,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -50,6 +56,7 @@ class MainViewModel @Inject constructor(
     val scopeConfig = MutableStateFlow(ScopeConfig())
     val waveform = MutableStateFlow<WaveformData?>(null)
     val presets = MutableStateFlow<List<Preset>>(emptyList())
+    val lutNames = MutableStateFlow<List<String>>(emptyList())
 
     /** A/B focus marks for programmable pulls (diopters). */
     val focusA = MutableStateFlow<Float?>(null)
@@ -64,6 +71,10 @@ class MainViewModel @Inject constructor(
             gimbal.recordTrigger.collect { toggleRecording() }
         }
         presets.value = presetsRepo.list()
+        lutNames.value = lutRepo.list()
+        viewModelScope.launch {
+            engine.settings.map { it.previewLutName }.distinctUntilChanged().collect { applyLut(it) }
+        }
     }
 
     /** Once-only: kicks off HW probing, gimbal link, and the RAW stream. */
@@ -134,6 +145,42 @@ class MainViewModel @Inject constructor(
     fun deletePreset(name: String) {
         presetsRepo.delete(name)
         presets.value = presetsRepo.list()
+    }
+
+    // --- V4: LUT preview ---------------------------------------------------
+
+    fun selectLut(name: String?) {
+        updateSettings { it.copy(previewLutName = name) }
+    }
+
+    fun importLut(uri: Uri, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { lutRepo.importFrom(uri, displayName) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { name ->
+                    lutNames.value = lutRepo.list()
+                    uiMessage.value = "Imported LUT \"$name\""
+                }.onFailure { e ->
+                    uiMessage.value = "LUT import failed: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun applyLut(name: String?) {
+        viewModelScope.launch(Dispatchers.Default) {
+            if (name == null) {
+                NativePipeline.clearLut()
+                return@launch
+            }
+            val lut = runCatching { lutRepo.load(name) }.getOrNull()
+            if (lut == null) {
+                withContext(Dispatchers.Main) { uiMessage.value = "Failed to load LUT \"$name\"" }
+                NativePipeline.clearLut()
+                return@launch
+            }
+            NativePipeline.setLut(lut.data, lut.size)
+        }
     }
 
     // --- V3: focus pulls & ramps ------------------------------------------

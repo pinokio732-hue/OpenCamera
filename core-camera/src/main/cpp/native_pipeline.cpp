@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "encoder.h"
 #include "gl_debayer.h"
@@ -42,6 +43,11 @@ ANativeWindow* g_pendingEncWindow = nullptr;
 int g_encW = 0, g_encH = 0;
 bool g_encAttach = false, g_encDetach = false, g_encDetached = true;
 bool g_resetPts = false;
+
+struct PendingLut { std::vector<float> data; int size = 0; };
+PendingLut g_pendingLut;
+bool g_lutChange = false;
+bool g_lutClear = false;
 
 std::mutex g_lookM;
 LookParams g_look;
@@ -127,6 +133,20 @@ void processCommands(int64_t* firstPts) {
     if (g_resetPts) {
         *firstPts = -1;
         g_resetPts = false;
+    }
+    if (g_lutChange) {
+        PendingLut lut = std::move(g_pendingLut);
+        g_pendingLut = PendingLut{};
+        g_lutChange = false;
+        l.unlock();
+        g_gl.uploadLut(lut.data.data(), lut.size);
+        l.lock();
+    }
+    if (g_lutClear) {
+        g_lutClear = false;
+        l.unlock();
+        g_gl.clearLut();
+        l.lock();
     }
 }
 
@@ -234,6 +254,40 @@ Java_com_cinemacamera_camera_NativePipeline_setLook(JNIEnv*, jobject, jint logPr
         g_look.peakGain = peakGain;
     }
     g_wfEnabled.store(waveform, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_setColorMatrix(JNIEnv* env, jobject, jfloatArray m) {
+    if (env->GetArrayLength(m) < 9) return;
+    jfloat* buf = env->GetFloatArrayElements(m, nullptr);
+    {
+        std::lock_guard<std::mutex> l(g_lookM);
+        memcpy(g_look.colorMat, buf, sizeof(g_look.colorMat));
+    }
+    env->ReleaseFloatArrayElements(m, buf, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_setLut(JNIEnv* env, jobject, jfloatArray data,
+                                                   jint size) {
+    jsize len = env->GetArrayLength(data);
+    jfloat* buf = env->GetFloatArrayElements(data, nullptr);
+    {
+        std::lock_guard<std::mutex> l(g_cmdM);
+        g_pendingLut.data.assign(buf, buf + len);
+        g_pendingLut.size = size;
+        g_lutChange = true;
+        g_lutClear = false;
+    }
+    env->ReleaseFloatArrayElements(data, buf, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_clearLut(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> l(g_cmdM);
+    g_pendingLut.data.clear();
+    g_lutChange = false;
+    g_lutClear = true;
 }
 
 JNIEXPORT jlong JNICALL

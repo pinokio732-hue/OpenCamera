@@ -43,8 +43,9 @@ object NativePipeline {
     external fun setPreviewSurface(surface: Surface?)
 
     /**
-     * Viewfinder + encode look. logProfile: 0 CINE_FLAT, 1 CINE_STD, 2 REC709.
-     * Scope overlays (falseColor/zebras/peaking) affect the viewfinder only.
+     * Viewfinder + encode look. logProfile: 0 CINE_FLAT, 1 CINE_STD, 2 REC709,
+     * 3 ACES_CCT. Scope overlays (falseColor/zebras/peaking) affect the
+     * viewfinder only.
      */
     external fun setLook(
         logProfile: Int,
@@ -55,6 +56,23 @@ object NativePipeline {
         peakGain: Float,
         waveform: Boolean,
     )
+
+    /**
+     * IDT: row-major 3x3 applied to linear camera RGB right after debayer, on
+     * both preview and encoder draws. 9 floats, identity = no color science.
+     */
+    external fun setColorMatrix(m: FloatArray)
+
+    /**
+     * Install a live grading LUT for the viewfinder only (never the encoder).
+     * [data] is size*size*size*3 RGB floats in [0,1], R fastest-varying
+     * (standard .cube ordering). Uploaded as a GL_TEXTURE_3D on the render
+     * thread.
+     */
+    external fun setLut(data: FloatArray, size: Int)
+
+    /** Disable the preview LUT. */
+    external fun clearLut()
 
     /**
      * Copy the latest waveform ([WAVEFORM_COLS] x [WAVEFORM_ROWS], row 0 =

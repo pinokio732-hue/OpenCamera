@@ -23,18 +23,23 @@ const char* kFrag = R"(#version 300 es
 precision highp float;
 precision highp int;
 precision highp usampler2D;
+precision highp sampler3D;
 uniform usampler2D uRaw;
 uniform vec2 uRawSize;
 uniform float uBlack;
 uniform float uInvRange;
 uniform float uRange;      // white - black: parameterizes the log curve per sensor
 uniform int uCfa;
-uniform int uLog;          // 0 CINE_FLAT, 1 CINE_STD, 2 REC709
+uniform int uLog;          // 0 CINE_FLAT, 1 CINE_STD, 2 REC709, 3 ACES_CCT
 uniform int uFalseColor;
 uniform int uZebra;
 uniform float uZebraHi;
 uniform int uPeak;
 uniform float uPeakGain;
+uniform mat3 uColorMat;    // IDT: linear camera RGB -> working RGB, identity = off
+uniform sampler3D uLut;
+uniform int uLutEnabled;
+uniform float uLutSize;
 in vec2 vUv;
 out vec4 oColor;
 
@@ -64,11 +69,16 @@ float lumaAt(ivec2 cell) {
 vec3 applyLog(vec3 x) {
     if (uLog == 0) {
         // Differential flat log: full sensor range mapped into [0,1].
-        return log2(x * uRange + 1.0) / log2(uRange + 1.0);
+        return clamp(log2(x * uRange + 1.0) / log2(uRange + 1.0), 0.0, 1.0);
     } else if (uLog == 1) {
         return clamp(log2(x * 255.0 + 1.0) * 0.125, 0.0, 1.0);
+    } else if (uLog == 3) {
+        // ACEScct piecewise encode.
+        vec3 lo = 10.5402377416545 * x + 0.0729055341958355;
+        vec3 hi = (log2(max(x, vec3(1e-10))) + 9.72) / 17.52;
+        return clamp(mix(hi, lo, step(x, vec3(0.0078125))), 0.0, 1.0);
     }
-    // Rec709 OETF.
+    // Rec709 OETF (uLog == 2, default).
     vec3 lo = 4.5 * x;
     vec3 hi = 1.099 * pow(max(x, vec3(1e-6)), vec3(0.45)) - 0.099;
     return clamp(mix(hi, lo, step(x, vec3(0.018))), 0.0, 1.0);
@@ -88,10 +98,15 @@ vec3 falseColorMap(float e) {
 void main() {
     ivec2 cell = ivec2(vUv * uRawSize) & ivec2(~1);
     vec3 rgb = decodeCell(cell);
+    rgb = uColorMat * rgb;
     vec3 enc = applyLog(rgb);
     float eLuma = dot(enc, vec3(0.2126, 0.7152, 0.0722));
     vec3 outc = enc;
 
+    if (uLutEnabled == 1) {
+        vec3 coord = clamp(enc, 0.0, 1.0) * ((uLutSize - 1.0) / uLutSize) + (0.5 / uLutSize);
+        outc = texture(uLut, coord).rgb;
+    }
     if (uFalseColor == 1) {
         outc = falseColorMap(eLuma);
     }
@@ -179,6 +194,7 @@ bool GlDebayer::initContext() {
     glGenVertexArrays(1, &vao_);
     glUseProgram(program_);
     glUniform1i(glGetUniformLocation(program_, "uRaw"), 0);
+    glUniform1i(glGetUniformLocation(program_, "uLut"), 1);
     uLog_ = glGetUniformLocation(program_, "uLog");
     uFalse_ = glGetUniformLocation(program_, "uFalseColor");
     uZebra_ = glGetUniformLocation(program_, "uZebra");
@@ -186,6 +202,9 @@ bool GlDebayer::initContext() {
     uPeak_ = glGetUniformLocation(program_, "uPeak");
     uPeakGain_ = glGetUniformLocation(program_, "uPeakGain");
     uRange_ = glGetUniformLocation(program_, "uRange");
+    uColorMat_ = glGetUniformLocation(program_, "uColorMat");
+    uLutEnabled_ = glGetUniformLocation(program_, "uLutEnabled");
+    uLutSize_ = glGetUniformLocation(program_, "uLutSize");
     glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
     LOGI("GlDebayer: context ready");
     return true;
@@ -262,7 +281,7 @@ void GlDebayer::uploadFrame(const uint8_t* raw16) {
                     GL_UNSIGNED_SHORT, raw16);
 }
 
-void GlDebayer::applyUniforms(const LookParams& look, bool scopes) {
+void GlDebayer::applyUniforms(const LookParams& look, bool scopes, bool allowLut) {
     glUseProgram(program_);
     glUniform1i(uLog_, look.logProfile);
     glUniform1i(uFalse_, scopes && look.falseColor ? 1 : 0);
@@ -270,6 +289,20 @@ void GlDebayer::applyUniforms(const LookParams& look, bool scopes) {
     glUniform1f(uZebraHi_, look.zebraHi);
     glUniform1i(uPeak_, scopes && look.peaking ? 1 : 0);
     glUniform1f(uPeakGain_, look.peakGain);
+    // look.colorMat is row-major; glUniformMatrix3fv on GLES requires
+    // transpose = GL_FALSE, so flip into column-major here.
+    float colMajor[9];
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++)
+            colMajor[c * 3 + r] = look.colorMat[r * 3 + c];
+    glUniformMatrix3fv(uColorMat_, 1, GL_FALSE, colMajor);
+    const bool lutOn = allowLut && lutSize_ > 0;
+    glUniform1i(uLutEnabled_, lutOn ? 1 : 0);
+    if (lutOn) {
+        glUniform1f(uLutSize_, (float)lutSize_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_3D, lutTex_);
+    }
 }
 
 bool GlDebayer::drawPreview(const LookParams& look) {
@@ -299,7 +332,7 @@ bool GlDebayer::drawPreview(const LookParams& look) {
     }
     glViewport(vx, vy, vw, vh);
 
-    applyUniforms(look, /*scopes=*/true);
+    applyUniforms(look, /*scopes=*/true, /*allowLut=*/true);
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (!eglSwapBuffers(display_, previewSurface_)) {
@@ -316,7 +349,7 @@ bool GlDebayer::drawEncoder(const LookParams& look, int64_t presentationTimeNs) 
         return false;
     }
     glViewport(0, 0, outW_, outH_);
-    applyUniforms(look, /*scopes=*/false);
+    applyUniforms(look, /*scopes=*/false, /*allowLut=*/false);
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (presentationTime_) presentationTime_(display_, encoderSurface_, presentationTimeNs);
@@ -327,7 +360,35 @@ bool GlDebayer::drawEncoder(const LookParams& look, int64_t presentationTimeNs) 
     return true;
 }
 
+bool GlDebayer::uploadLut(const float* data, int size) {
+    if (size <= 0 || !data) {
+        clearLut();
+        return false;
+    }
+    if (lutTex_) { glDeleteTextures(1, &lutTex_); lutTex_ = 0; }
+    glGenTextures(1, &lutTex_);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_3D, lutTex_);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB16F, size, size, size, 0, GL_RGB, GL_FLOAT, data);
+    bool ok = glGetError() == GL_NO_ERROR;
+    lutSize_ = ok ? size : 0;
+    LOGI("GlDebayer: LUT upload size=%d ok=%d", size, ok);
+    return ok;
+}
+
+void GlDebayer::clearLut() {
+    if (lutTex_) { glDeleteTextures(1, &lutTex_); lutTex_ = 0; }
+    lutSize_ = 0;
+}
+
 void GlDebayer::destroyContext() {
+    if (lutTex_) { glDeleteTextures(1, &lutTex_); lutTex_ = 0; }
+    lutSize_ = 0;
     if (display_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (previewSurface_ != EGL_NO_SURFACE) eglDestroySurface(display_, previewSurface_);

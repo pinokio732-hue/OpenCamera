@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.TonemapCurve
@@ -436,8 +437,11 @@ class Camera2Engine @Inject constructor(
         if (needsRestart && _state.value.phase == EnginePhase.STREAMING) {
             stopStreamInternal()
             activeSensor = sensor
+            characteristics = sensor?.let { allChars[it.id] } ?: characteristics
             rawSize = Size(applied.rawWidth, applied.rawHeight)
             nativeReady = sensor != null && initNative(sensor, RawSize(applied.rawWidth, applied.rawHeight))
+            // Native init resets render-thread state; resend the look/IDT.
+            pushLook()
             openAndConfigure()
         } else {
             if (sensor != null) activeSensor = sensor
@@ -459,12 +463,39 @@ class Camera2Engine @Inject constructor(
             LogProfile.CINE_FLAT -> 0
             LogProfile.CINE_STD -> 1
             LogProfile.REC709 -> 2
+            LogProfile.ACES_CCT -> 3
         }
         val sc = scopeConfig
         NativePipeline.setLook(
             log, sc.falseColor, sc.zebras, (sc.zebraHighIre / 100f).coerceIn(0.1f, 1f),
             sc.focusPeaking, sc.peakingGain, sc.waveform,
         )
+        pushColorMatrix()
+    }
+
+    /** Sensor IDT (camera RGB -> ACES AP1), or identity when disabled/unavailable. */
+    private fun pushColorMatrix() {
+        val matrix = if (_settings.value.acesIdt) computeIdtMatrix() else ColorMatrices.IDENTITY
+        NativePipeline.setColorMatrix(matrix)
+    }
+
+    private fun computeIdtMatrix(): FloatArray {
+        val ch = characteristics ?: return ColorMatrices.IDENTITY
+        val transform = ch.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+            ?: ch.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+        if (transform == null) {
+            Log.w(TAG, "No SENSOR_COLOR_TRANSFORM available; IDT falls back to identity")
+            return ColorMatrices.IDENTITY
+        }
+        val illuminant = ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt()
+            ?: ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
+        return ColorMatrices.buildIdtMatrix(colorTransformToRowMajor(transform), illuminant)
+    }
+
+    private fun colorTransformToRowMajor(t: ColorSpaceTransform): FloatArray {
+        val m = FloatArray(9)
+        for (row in 0..2) for (col in 0..2) m[row * 3 + col] = t.getElement(col, row).toFloat()
+        return m
     }
 
     override fun getWaveform(): WaveformData? {

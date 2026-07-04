@@ -1,5 +1,10 @@
 package com.cinemacamera.app.ui
 
+import android.content.Context
+import android.database.Cursor
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,12 +96,40 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
 
         // --- LOG ---------------------------------------------------------
         SectionLabel("LOG")
-        val logLabels = listOf("CINE FLAT", "CINE STD", "REC709")
-        val logValues = listOf(LogProfile.CINE_FLAT, LogProfile.CINE_STD, LogProfile.REC709)
+        val logLabels = listOf("CINE FLAT", "CINE STD", "REC709", "ACEScct")
+        val logValues = listOf(LogProfile.CINE_FLAT, LogProfile.CINE_STD, LogProfile.REC709, LogProfile.ACES_CCT)
         ChipRow(
             items = logLabels,
             selectedIndex = logValues.indexOf(settings.logProfile),
             onSelect = { i -> viewModel.updateSettings { it.copy(logProfile = logValues[i]) } }
+        )
+
+        // --- COLOR ---------------------------------------------------------
+        SectionLabel("COLOR")
+        SwitchRow(
+            label = "ACES IDT",
+            checked = settings.acesIdt,
+            onCheckedChange = { v -> viewModel.updateSettings { it.copy(acesIdt = v) } }
+        )
+        val lutNames by viewModel.lutNames.collectAsState()
+        val lutLabels = listOf("OFF") + lutNames
+        FlowChips(
+            labels = lutLabels,
+            isSelected = { i ->
+                if (i == 0) settings.previewLutName == null else lutNames[i - 1] == settings.previewLutName
+            },
+            onSelect = { i -> viewModel.selectLut(if (i == 0) null else lutNames[i - 1]) }
+        )
+        val context = LocalContext.current
+        val importLutLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            uri?.let { viewModel.importLut(it, queryDisplayName(context, it) ?: "LUT") }
+        }
+        Chip(
+            text = "IMPORT LUT",
+            selected = false,
+            onClick = { importLutLauncher.launch(arrayOf("*/*")) }
         )
 
         // --- GUIDES --------------------------------------------------------
@@ -220,6 +254,22 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+/** Best-effort display name for a SAF-picked document Uri, for the imported LUT's file name. */
+private fun queryDisplayName(context: Context, uri: android.net.Uri): String? {
+    var cursor: Cursor? = null
+    return try {
+        cursor = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        if (cursor != null && cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx) else null
+        } else null
+    } catch (e: Exception) {
+        null
+    } finally {
+        cursor?.close()
     }
 }
 

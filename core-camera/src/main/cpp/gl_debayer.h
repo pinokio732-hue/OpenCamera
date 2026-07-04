@@ -10,12 +10,15 @@ struct ANativeWindow;
 
 // Per-frame look parameters, written by JNI setters, read on the GL thread.
 struct LookParams {
-    int logProfile = 0;      // 0 CINE_FLAT, 1 CINE_STD, 2 REC709
+    int logProfile = 0;      // 0 CINE_FLAT, 1 CINE_STD, 2 REC709, 3 ACES_CCT
     bool falseColor = false;
     bool zebras = false;
     float zebraHi = 0.95f;   // fraction of full scale
     bool peaking = false;
     float peakGain = 1.0f;
+    // Row-major 3x3, applied to linear camera RGB right after debayer.
+    // Identity = raw camera RGB (no IDT).
+    float colorMat[9] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};
 };
 
 // GLES3 debayer + look pipeline. One context owned by the render thread, a
@@ -49,9 +52,15 @@ public:
     // Clean log draw to the encoder surface with a presentation timestamp.
     bool drawEncoder(const LookParams& look, int64_t presentationTimeNs);
 
+    // Upload a size*size*size*3 RGB LUT as a GL_TEXTURE_3D. Render-thread only.
+    bool uploadLut(const float* data, int size);
+    void clearLut();
+
 private:
     GLuint compile(GLenum type, const char* src);
-    void applyUniforms(const LookParams& look, bool scopes);
+    // allowLut: only the preview draw samples the grading LUT; the encoder
+    // stays a clean flat-log signal even when a LUT is selected.
+    void applyUniforms(const LookParams& look, bool scopes, bool allowLut);
 
     EGLDisplay display_ = EGL_NO_DISPLAY;
     EGLConfig config_ = nullptr;
@@ -67,6 +76,10 @@ private:
     GLuint vao_ = 0;
     int uLog_ = -1, uFalse_ = -1, uZebra_ = -1, uZebraHi_ = -1;
     int uPeak_ = -1, uPeakGain_ = -1, uRange_ = -1;
+    int uColorMat_ = -1, uLutEnabled_ = -1, uLutSize_ = -1;
+
+    GLuint lutTex_ = 0;
+    int lutSize_ = 0;
 
     int rawW_ = 0, rawH_ = 0, outW_ = 0, outH_ = 0;
     float black_ = 64.0f, white_ = 1023.0f;

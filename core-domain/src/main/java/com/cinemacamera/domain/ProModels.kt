@@ -37,7 +37,7 @@ data class RawSize(val width: Int, val height: Int) {
  * curve is parameterized by the selected sensor's usable range
  * (white - black), so different sensors get their own transfer function.
  */
-enum class LogProfile { CINE_FLAT, CINE_STD, REC709 }
+enum class LogProfile { CINE_FLAT, CINE_STD, REC709, ACES_CCT }
 
 /** true = the HAL correction stage is enabled; all default OFF (Process Zero). */
 data class ProcessingToggles(
@@ -80,6 +80,10 @@ data class CaptureSettings(
     /** Encode at full sensor resolution instead of half (2x2 debayer scale). */
     val encodeFullRes: Boolean = false,
     val bitrateMbps: Int = 120,
+    /** Apply the sensor IDT (camera RGB -> ACES AP1) before the log curve. */
+    val acesIdt: Boolean = true,
+    /** Installed .cube LUT name to preview-grade the viewfinder; null = off. */
+    val previewLutName: String? = null,
 )
 
 data class ScopeConfig(
