@@ -29,6 +29,14 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 - Trigger modes: manual, on-record-start (armed), remote.
 - MOVE panel gains "arm sequence on record" and sequence save/load.
 
+## Correctness pass (user-reported trust-breakers, 2026-07-05) 🔨
+- ✅ Green cast: no white balance existed (null CaptureCallback, no shader WB step).
+  Fixed with `uWbGain` from `COLOR_CORRECTION_GAINS` applied before the IDT matrix.
+- ✅ Persistent settings: `SettingsStore` JSON in filesDir, loaded on startup.
+- ⬜ Dead processing toggles: NR/edge/aberration/distortion are ISP-YUV keys that
+  can't affect the self-debayered RAW recording. Plan: real shader-side lens-shading
+  (HAL map), hot-pixel, sharpen, denoise; relabel/remove the ISP-only ones.
+
 ## Step 3 — Refinement pass ✅
 - MOVE panel params survive panel close (hoist out of local remember state).
 - `RecordingResult.imuSampleCount` reported correctly; frame-count vs IMU sanity check.
