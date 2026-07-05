@@ -78,6 +78,19 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
         Spacer(modifier = Modifier.height(4.dp))
         OverlayText("next file: ${slate.fileStem()}.mp4", color = Color(0xFF757575))
 
+        // --- DIRECTOR (V10a: Laptop Director remote) -------------------
+        SectionLabel("DIRECTOR")
+        val remotePin by viewModel.remotePin.collectAsState()
+        OverlayText(viewModel.remoteUrl, color = Color(0xFF9E9E9E))
+        Spacer(modifier = Modifier.height(2.dp))
+        OverlayText("PIN $remotePin", color = AmberAccent)
+        Spacer(modifier = Modifier.height(6.dp))
+        Chip(
+            text = "NEW PIN",
+            selected = false,
+            onClick = { viewModel.regenerateRemotePin() }
+        )
+
         // --- SENSOR --------------------------------------------------
         SectionLabel("SENSOR")
         sensors.forEach { s ->

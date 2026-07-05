@@ -36,6 +36,7 @@ dependencies {
     implementation(project(":core-camera"))
     implementation(project(":core-motion"))
     implementation(project(":core-gimbal"))
+    implementation(project(":core-remote"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

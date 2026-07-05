@@ -33,6 +33,9 @@ import com.cinemacamera.domain.SlateInfo
 import com.cinemacamera.domain.Timecode
 import com.cinemacamera.domain.TimecodeSource
 import com.cinemacamera.domain.WaveformData
+import com.cinemacamera.remote.RemoteController
+import com.cinemacamera.remote.RemoteJson
+import com.cinemacamera.remote.RemoteServer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -48,10 +51,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -99,8 +105,9 @@ class MainViewModel @Inject constructor(
     private val sequencesRepo: SequencesRepository,
     private val settingsStore: SettingsStore,
     private val timecodeSource: TimecodeSource,
+    private val remoteServer: RemoteServer,
     @ApplicationContext private val context: Context,
-) : ViewModel() {
+) : ViewModel(), RemoteController {
 
     val probeReport = MutableStateFlow<ProbeReport?>(null)
     val uiMessage = MutableStateFlow<String?>(null)
@@ -131,6 +138,18 @@ class MainViewModel @Inject constructor(
 
     /** Roll/Scene/Take slate, restored from [settingsStore] on startup and persisted on every edit. */
     val slateInfo = MutableStateFlow(settingsStore.loadSlate() ?: SlateInfo())
+
+    // --- V10a: Laptop Director remote control -----------------------------
+
+    /** `http://<lan-ip>:8080`, best-effort; shown in the in-app REMOTE panel. */
+    val remoteUrl: String get() = remoteServer.localUrl()
+
+    /** Current pairing PIN; a StateFlow so the panel recomposes on [regenerateRemotePin]. */
+    val remotePin = MutableStateFlow(remoteServer.pin)
+
+    fun regenerateRemotePin() {
+        remotePin.value = remoteServer.regeneratePin()
+    }
 
     private var permissionsGranted = false
     private var streamStarted = false
@@ -224,6 +243,7 @@ class MainViewModel @Inject constructor(
                 // The stream no longer needs a HAL preview surface; the GL
                 // viewfinder attaches/detaches independently.
                 engine.startStream(null)
+                remoteServer.start(this@MainViewModel)
             }
         }
     }
@@ -277,7 +297,7 @@ class MainViewModel @Inject constructor(
 
     // --- Presets ---------------------------------------------------------
 
-    fun savePreset(name: String) {
+    override fun savePreset(name: String) {
         if (name.isBlank()) return
         presetsRepo.save(Preset(name.trim(), engine.settings.value))
         presets.value = presetsRepo.list()
@@ -291,7 +311,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun deletePreset(name: String) {
+    override fun deletePreset(name: String) {
         presetsRepo.delete(name)
         presets.value = presetsRepo.list()
     }
@@ -391,11 +411,11 @@ class MainViewModel @Inject constructor(
 
     fun loadSequence(seq: Sequence?) = engine.loadSequence(seq)
 
-    fun playSequence() = engine.playSequence()
+    override fun playSequence() = engine.playSequence()
 
-    fun stopSequence() = engine.stopSequence()
+    override fun stopSequence() = engine.stopSequence()
 
-    fun armSequence(armed: Boolean) = engine.armSequence(armed)
+    override fun armSequence(armed: Boolean) = engine.armSequence(armed)
 
     // --- Recording ---------------------------------------------------------
 
@@ -557,5 +577,112 @@ class MainViewModel @Inject constructor(
     override fun onCleared() {
         engine.close()
         gimbal.stop()
+        remoteServer.stop()
+    }
+
+    // --- RemoteController (V10a: Laptop Director) ---------------------------
+
+    override fun statusJson(): JSONObject {
+        val stats = engine.stats.value
+        val health = deviceHealth.value
+        val slate = slateInfo.value
+        return JSONObject().apply {
+            put("phase", engine.state.value.phase.name)
+            put("recording", isRecording.value)
+            put("fps", stats.fps.toDouble())
+            put("framesDropped", stats.framesDropped)
+            put("framesEncoded", stats.framesEncoded)
+            put("battery", health.batteryPct)
+            put("thermal", health.thermalStatus)
+            put("freeGb", health.freeStorageGb.toDouble())
+            put("timecode", currentTimecode().toString())
+            put("roll", slate.roll)
+            put("scene", slate.scene)
+            put("take", slate.take)
+            put("transport", sequenceTransport.value.name)
+            put("sequencePositionMs", sequencePositionMs.value)
+            put("activeSequence", activeSequence.value?.name ?: JSONObject.NULL)
+            put("armed", sequenceArmed.value)
+        }
+    }
+
+    override fun settingsJson(): JSONObject = RemoteJson.settingsToJson(engine.settings.value)
+
+    override suspend fun applySettingsPatch(patch: JSONObject) {
+        // Apply directly (not the fire-and-forget updateSettings) so this suspends
+        // until engine.settings reflects the patch — the route's settingsJson echo is then truthful.
+        applyAndPersist(RemoteJson.applySettingsPatch(engine.settings.value, patch))
+    }
+
+    override suspend fun setRecording(on: Boolean) {
+        if (isRecording.value == on) return
+        toggleRecording()
+        // Wait for the async start/stop to actually flip the recording flag so the echo is correct.
+        withTimeoutOrNull(4_000) { isRecording.first { it == on } }
+    }
+
+    override fun slateJson(): JSONObject = RemoteJson.slateToJson(slateInfo.value)
+
+    override fun updateSlatePatch(patch: JSONObject) {
+        updateSlate { RemoteJson.applySlatePatch(it, patch) }
+    }
+
+    override fun presetsJson(): JSONObject = JSONObject().apply {
+        put("presets", JSONArray().apply {
+            presets.value.forEach { put(RemoteJson.presetToJson(it)) }
+        })
+    }
+
+    override suspend fun applyPreset(name: String) {
+        val preset = presets.value.find { it.name == name } ?: return
+        applyAndPersist(preset.settings)
+        uiMessage.value = "Preset \"${preset.name}\" applied"
+    }
+
+    override fun sequencesJson(): JSONObject = JSONObject().apply {
+        put("sequences", JSONArray().apply {
+            sequences.value.forEach { put(RemoteJson.sequenceToJson(it)) }
+        })
+    }
+
+    override fun loadSequence(name: String?) {
+        val seq = name?.let { n -> sequences.value.find { it.name == n } }
+        loadSequence(seq)
+    }
+
+    override fun clipsJson(): JSONObject {
+        val dir = clipsDir()
+        val files = dir.listFiles { f -> f.isFile && f.extension == "mp4" }?.toList() ?: emptyList()
+        val sorted = files.sortedByDescending { it.lastModified() }
+        return JSONObject().apply {
+            put("clips", JSONArray().apply {
+                sorted.forEach { f ->
+                    val gcsv = File(dir, f.nameWithoutExtension + ".gcsv")
+                    val sidecar = File(dir, f.nameWithoutExtension + ".json")
+                    put(JSONObject().apply {
+                        put("name", f.name)
+                        put("sizeBytes", f.length())
+                        put("hasGcsv", gcsv.exists())
+                        put(
+                            "sidecar",
+                            if (sidecar.exists()) {
+                                runCatching { JSONObject(sidecar.readText()) }.getOrNull() ?: JSONObject.NULL
+                            } else {
+                                JSONObject.NULL
+                            }
+                        )
+                    })
+                }
+            })
+        }
+    }
+
+    override fun resolveClip(name: String): File? {
+        if (name.isBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) return null
+        if (!name.endsWith(".mp4")) return null
+        val dir = clipsDir()
+        val file = File(dir, name)
+        if (file.parentFile?.canonicalFile != dir.canonicalFile) return null
+        return if (file.exists()) file else null
     }
 }

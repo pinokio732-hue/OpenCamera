@@ -73,13 +73,22 @@ A `SubjectTracker` interface remains a documented mod point only.
 - ⬜ **V9c Direct-to-SSD**: SAF tree picker for USB-C drives (`ACTION_OPEN_DOCUMENT_TREE` +
   persistable permission), muxer/gcsv open via fd from `openFileDescriptor`; MP4 metadata.
 
-## Step 8 — V10: Remote controller, monitor & cloud ⬜
-- Embedded HTTP+WebSocket server (Ktor CIO) in `core-remote` module, serving a single-page
-  web app from assets.
-- Security: pairing PIN shown on phone → token exchange (HMAC session tokens), all endpoints
-  authenticated; optional TLS with generated self-signed cert.
-- Full API: settings, record start/stop (remote trigger), scopes data, sequence CRUD,
-  transport state, file listing/download.
+## Step 8 — V10: Remote controller, monitor & cloud 🔨
+- ✅ **V10a Server + REST control + web panel**: new `:core-remote` module runs an embedded
+  Ktor CIO server (port 8080) in-process, started when the RAW stream starts. `RemoteController`
+  seam implemented by `MainViewModel`. PIN pairing (SecureRandom 6-digit) → opaque 32-byte
+  session tokens (in-memory set); all `/api/**` require `Authorization: Bearer` or `?t=`.
+  REST: status, settings get/patch, record on/off (remote trigger), slate, presets
+  apply/save/delete, sequences list/load/play/stop/arm, clips list + download + sidecar.
+  Self-contained vanilla-JS SPA served from assets. In-app DIRECTOR panel shows LAN URL + PIN.
+  Verified on-device: auth rejects (401), pairing works, live status, settings apply, remote
+  record recorded a real clip, GET download streams. Mutation echoes made truthful (await the
+  async apply). Slice built by Sonnet subagent, vetted + device-tested + echo-fixed by Fable.
+- ⬜ **V10b**: browser multi-track timeline editor (Sequence JSON) + live-status WebSocket.
+- ⬜ **V10c**: MJPEG live monitor over WebSocket (native preview readback).
+- Security later: optional TLS with generated self-signed cert; PIN pairing brute-force
+  throttling; token expiry.
+- Remaining API surface (V10b/c): scopes data, live preview frames.
 - Timeline editor in the web app: multi-track keyframes (focus A/B pulls, exposure, zoom,
   gimbal), drag handles, easing per keyframe, "play on record" arming — edits the same JSON
   `Sequence` schema as Step 2.
