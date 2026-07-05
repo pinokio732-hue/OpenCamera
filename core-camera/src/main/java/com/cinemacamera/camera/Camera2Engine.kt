@@ -9,6 +9,8 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -115,6 +117,58 @@ class Camera2Engine @Inject constructor(
     @Volatile private var dynFocus: Float? = null
     @Volatile private var dynZoom: Float = 1f
 
+    // AWB gains read from CaptureResult, throttled before hitting the JNI/GL setter.
+    @Volatile private var lastWbGain: FloatArray = floatArrayOf(1f, 1f, 1f)
+    @Volatile private var lastWbPushNs: Long = 0L
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+            val gain: FloatArray = if (gains != null) {
+                val r = gains.red
+                val g = (gains.greenEven + gains.greenOdd) / 2f
+                val b = gains.blue
+                if (g > 0f) floatArrayOf(r / g, 1f, b / g) else DEFAULT_WB_GAIN
+            } else {
+                // SENSOR_NEUTRAL_COLOR_POINT is only ever populated on a
+                // CaptureResult (android.sensor.neutralColorPoint), not on
+                // CameraCharacteristics — read it off the same result.
+                val neutral = result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)
+                if (neutral != null && neutral.size >= 3) {
+                    val rn = neutral[0].toDouble()
+                    val gn = neutral[1].toDouble()
+                    val bn = neutral[2].toDouble()
+                    val rg = if (rn != 0.0) (1.0 / rn).toFloat() else 1f
+                    val gg = if (gn != 0.0) (1.0 / gn).toFloat() else 1f
+                    val bg = if (bn != 0.0) (1.0 / bn).toFloat() else 1f
+                    if (gg > 0f) floatArrayOf(rg / gg, 1f, bg / gg) else DEFAULT_WB_GAIN
+                } else {
+                    DEFAULT_WB_GAIN
+                }
+            }
+            maybePushWbGain(gain)
+        }
+    }
+
+    /** Throttle: only push to the native setter on >1% channel change or >=500ms elapsed. */
+    private fun maybePushWbGain(gain: FloatArray) {
+        val now = System.nanoTime()
+        val elapsedMs = (now - lastWbPushNs) / 1_000_000L
+        val last = lastWbGain
+        val changed = (0 until 3).any { i ->
+            val denom = if (last[i] != 0f) last[i] else 1f
+            kotlin.math.abs(gain[i] - last[i]) / kotlin.math.abs(denom) > 0.01f
+        }
+        if (changed || elapsedMs >= 500L) {
+            lastWbGain = gain
+            lastWbPushNs = now
+            NativePipeline.setWbGain(gain)
+        }
+    }
+
     private val _activeSequence = MutableStateFlow<Sequence?>(null)
     override val activeSequence: StateFlow<Sequence?> = _activeSequence
     private val _sequenceTransport = MutableStateFlow(SequenceTransport.IDLE)
@@ -155,6 +209,10 @@ class Camera2Engine @Inject constructor(
         )
         nativeReady = initNative(defaultSensor, size)
         pushLook()
+        // Define the WB uniform before the first CaptureResult arrives.
+        // LookParams.wbGain already defaults to {1,1,1}; push explicitly here
+        // to be the single obvious init point.
+        NativePipeline.setWbGain(DEFAULT_WB_GAIN)
         sel.report
     }
 
@@ -328,7 +386,7 @@ class Camera2Engine @Inject constructor(
         val dev = device ?: return
         val s = session ?: return
         try {
-            s.setRepeatingRequest(buildRequest(dev), null, camHandler)
+            s.setRepeatingRequest(buildRequest(dev), captureCallback, camHandler)
         } catch (e: Exception) {
             Log.w(TAG, "setRepeatingRequest failed", e)
         }
@@ -422,6 +480,14 @@ class Camera2Engine @Inject constructor(
         }
 
         if (dynZoom != 1f) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, dynZoom)
+
+        // AWB runs independently of the manual/auto AE path above; force AUTO
+        // explicitly (TEMPLATE_RECORD already defaults to it) so
+        // COLOR_CORRECTION_GAINS is always populated for white balance.
+        if (supports(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES,
+                CameraMetadata.CONTROL_AWB_MODE_AUTO)) {
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        }
         return b.build()
     }
 
@@ -820,5 +886,6 @@ class Camera2Engine @Inject constructor(
         const val TAG = "Camera2Engine"
         // 96 MB/frame cap (~48 MP RAW16) protects the ring allocation.
         const val MAX_FRAME_BYTES = 96L * 1024 * 1024
+        val DEFAULT_WB_GAIN = floatArrayOf(1f, 1f, 1f)
     }
 }

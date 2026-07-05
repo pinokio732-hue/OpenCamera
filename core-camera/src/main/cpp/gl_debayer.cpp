@@ -36,6 +36,7 @@ uniform int uZebra;
 uniform float uZebraHi;
 uniform int uPeak;
 uniform float uPeakGain;
+uniform vec3 uWbGain;     // per-channel white-balance gain, applied before uColorMat
 uniform mat3 uColorMat;    // IDT: linear camera RGB -> working RGB, identity = off
 uniform sampler3D uLut;
 uniform int uLutEnabled;
@@ -98,6 +99,7 @@ vec3 falseColorMap(float e) {
 void main() {
     ivec2 cell = ivec2(vUv * uRawSize) & ivec2(~1);
     vec3 rgb = decodeCell(cell);
+    rgb *= uWbGain;
     rgb = uColorMat * rgb;
     vec3 enc = applyLog(rgb);
     float eLuma = dot(enc, vec3(0.2126, 0.7152, 0.0722));
@@ -203,6 +205,7 @@ bool GlDebayer::initContext() {
     uPeakGain_ = glGetUniformLocation(program_, "uPeakGain");
     uRange_ = glGetUniformLocation(program_, "uRange");
     uColorMat_ = glGetUniformLocation(program_, "uColorMat");
+    uWbGain_ = glGetUniformLocation(program_, "uWbGain");
     uLutEnabled_ = glGetUniformLocation(program_, "uLutEnabled");
     uLutSize_ = glGetUniformLocation(program_, "uLutSize");
     glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
@@ -296,6 +299,7 @@ void GlDebayer::applyUniforms(const LookParams& look, bool scopes, bool allowLut
         for (int c = 0; c < 3; c++)
             colMajor[c * 3 + r] = look.colorMat[r * 3 + c];
     glUniformMatrix3fv(uColorMat_, 1, GL_FALSE, colMajor);
+    glUniform3fv(uWbGain_, 1, look.wbGain);
     const bool lutOn = allowLut && lutSize_ > 0;
     glUniform1i(uLutEnabled_, lutOn ? 1 : 0);
     if (lutOn) {

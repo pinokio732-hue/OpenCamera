@@ -19,6 +19,9 @@ struct LookParams {
     // Row-major 3x3, applied to linear camera RGB right after debayer.
     // Identity = raw camera RGB (no IDT).
     float colorMat[9] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};
+    // Per-channel white-balance gain applied right after debayer, before
+    // colorMat. Identity = {1,1,1} (no WB correction).
+    float wbGain[3] = {1.f, 1.f, 1.f};
 };
 
 // GLES3 debayer + look pipeline. One context owned by the render thread, a
@@ -77,6 +80,7 @@ private:
     int uLog_ = -1, uFalse_ = -1, uZebra_ = -1, uZebraHi_ = -1;
     int uPeak_ = -1, uPeakGain_ = -1, uRange_ = -1;
     int uColorMat_ = -1, uLutEnabled_ = -1, uLutSize_ = -1;
+    int uWbGain_ = -1;
 
     GLuint lutTex_ = 0;
     int lutSize_ = 0;

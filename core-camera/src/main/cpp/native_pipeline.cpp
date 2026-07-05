@@ -304,6 +304,17 @@ Java_com_cinemacamera_camera_NativePipeline_setColorMatrix(JNIEnv* env, jobject,
 }
 
 JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_setWbGain(JNIEnv* env, jobject, jfloatArray g) {
+    if (env->GetArrayLength(g) < 3) return;
+    jfloat* buf = env->GetFloatArrayElements(g, nullptr);
+    {
+        std::lock_guard<std::mutex> l(g_lookM);
+        memcpy(g_look.wbGain, buf, sizeof(g_look.wbGain));
+    }
+    env->ReleaseFloatArrayElements(g, buf, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
 Java_com_cinemacamera_camera_NativePipeline_setLut(JNIEnv* env, jobject, jfloatArray data,
                                                    jint size) {
     jsize len = env->GetArrayLength(data);

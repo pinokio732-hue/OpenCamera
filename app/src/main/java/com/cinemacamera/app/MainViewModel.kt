@@ -93,6 +93,7 @@ class MainViewModel @Inject constructor(
     private val presetsRepo: PresetsRepository,
     private val lutRepo: LutRepository,
     private val sequencesRepo: SequencesRepository,
+    private val settingsStore: SettingsStore,
     private val timecodeSource: TimecodeSource,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
@@ -182,10 +183,16 @@ class MainViewModel @Inject constructor(
         permissionsGranted = true
         viewModelScope.launch {
             probeReport.value = engine.initialize()
+            // Restore persisted CaptureSettings (if any) over engine.initialize()'s
+            // freshly-probed defaults, before the stream starts.
+            val saved = withContext(Dispatchers.IO) { settingsStore.load() }
+            if (saved != null) {
+                engine.applySettings(saved)
+            }
             if (!micGranted) {
                 // Fall back to video-only; the native side never even sees a
                 // request to open the mic.
-                engine.applySettings(engine.settings.value.copy(audioEnabled = false))
+                applyAndPersist(engine.settings.value.copy(audioEnabled = false))
                 uiMessage.value = "Microphone permission denied — recording video only"
             }
             gimbal.start()
@@ -205,7 +212,14 @@ class MainViewModel @Inject constructor(
     // --- Settings --------------------------------------------------------
 
     fun updateSettings(transform: (CaptureSettings) -> CaptureSettings) {
-        viewModelScope.launch { engine.applySettings(transform(engine.settings.value)) }
+        viewModelScope.launch { applyAndPersist(transform(engine.settings.value)) }
+    }
+
+    /** Single funnel: pushes [new] to the engine, then persists the settings that
+     * actually landed (the engine may clamp/adjust, e.g. invalid raw sizes). */
+    private suspend fun applyAndPersist(new: CaptureSettings) {
+        engine.applySettings(new)
+        withContext(Dispatchers.IO) { settingsStore.save(engine.settings.value) }
     }
 
     fun updateScopes(transform: (ScopeConfig) -> ScopeConfig) {
@@ -242,7 +256,7 @@ class MainViewModel @Inject constructor(
 
     fun applyPreset(preset: Preset) {
         viewModelScope.launch {
-            engine.applySettings(preset.settings)
+            applyAndPersist(preset.settings)
             uiMessage.value = "Preset \"${preset.name}\" applied"
         }
     }

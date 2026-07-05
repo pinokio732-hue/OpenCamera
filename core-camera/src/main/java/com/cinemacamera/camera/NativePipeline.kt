@@ -64,6 +64,12 @@ object NativePipeline {
     external fun setColorMatrix(m: FloatArray)
 
     /**
+     * Per-channel white-balance gain (R, G, B), applied right after debayer
+     * and before [setColorMatrix]'s color matrix. Identity = {1,1,1}.
+     */
+    external fun setWbGain(gain: FloatArray)
+
+    /**
      * Install a live grading LUT for the viewfinder only (never the encoder).
      * [data] is size*size*size*3 RGB floats in [0,1], R fastest-varying
      * (standard .cube ordering). Uploaded as a GL_TEXTURE_3D on the render
