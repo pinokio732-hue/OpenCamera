@@ -7,10 +7,12 @@ import com.cinemacamera.domain.Easing
 import com.cinemacamera.domain.ExposureSettings
 import com.cinemacamera.domain.Keyframe
 import com.cinemacamera.domain.LogProfile
+import com.cinemacamera.domain.OutputMode
 import com.cinemacamera.domain.Preset
 import com.cinemacamera.domain.ProcessingToggles
 import com.cinemacamera.domain.Sequence
 import com.cinemacamera.domain.SlateInfo
+import com.cinemacamera.domain.VideoCodec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,6 +37,8 @@ object RemoteJson {
         put("logProfile", s.logProfile.name)
         put("encodeFullRes", s.encodeFullRes)
         put("bitrateMbps", s.bitrateMbps)
+        put("codec", s.codec.name)
+        put("outputMode", s.outputMode.name)
         put("acesIdt", s.acesIdt)
         put("previewLutName", s.previewLutName ?: JSONObject.NULL)
         put("audioEnabled", s.audioEnabled)
@@ -65,6 +69,13 @@ object RemoteJson {
         }
         if (patch.has("encodeFullRes")) s = s.copy(encodeFullRes = patch.optBoolean("encodeFullRes", s.encodeFullRes))
         if (patch.has("bitrateMbps")) s = s.copy(bitrateMbps = patch.optInt("bitrateMbps", s.bitrateMbps))
+        if (patch.has("codec")) {
+            s = s.copy(codec = runCatching { VideoCodec.valueOf(patch.optString("codec")) }.getOrDefault(s.codec))
+        }
+        if (patch.has("outputMode")) {
+            s = s.copy(outputMode = runCatching { OutputMode.valueOf(patch.optString("outputMode")) }
+                .getOrDefault(s.outputMode))
+        }
         if (patch.has("acesIdt")) s = s.copy(acesIdt = patch.optBoolean("acesIdt", s.acesIdt))
         if (patch.has("previewLutName")) {
             s = s.copy(previewLutName = if (patch.isNull("previewLutName")) null else patch.optString("previewLutName").ifEmpty { null })

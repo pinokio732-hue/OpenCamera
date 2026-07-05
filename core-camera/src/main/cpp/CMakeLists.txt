@@ -6,7 +6,8 @@ add_library(cinemapipeline SHARED
         ring_buffer.cpp
         encoder.cpp
         gl_debayer.cpp
-        audio_capture.cpp)
+        audio_capture.cpp
+        dng_writer.cpp)
 
 target_compile_options(cinemapipeline PRIVATE -Wall -O2)
 

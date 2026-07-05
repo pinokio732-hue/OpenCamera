@@ -16,6 +16,12 @@ data class SensorInfo(
     val cfaPattern: Int,
     val whiteLevel: Int,
     val blackLevel: Int,
+    /** LENS_INFO_AVAILABLE_FOCAL_LENGTHS[0], mm. 0f if unavailable. */
+    val focalLengthMm: Float = 0f,
+    /** SENSOR_INFO_PHYSICAL_SIZE width, mm. 0f if unavailable. */
+    val sensorWidthMm: Float = 0f,
+    /** SENSOR_INFO_PHYSICAL_SIZE height, mm. 0f if unavailable. */
+    val sensorHeightMm: Float = 0f,
 ) {
     val label: String
         get() = buildString {
@@ -38,6 +44,15 @@ data class RawSize(val width: Int, val height: Int) {
  * (white - black), so different sensors get their own transfer function.
  */
 enum class LogProfile { CINE_FLAT, CINE_STD, REC709, ACES_CCT }
+
+/** Output video codec passed through to the native encoder as a MIME type. */
+enum class VideoCodec(val mime: String, val label: String) {
+    HEVC("video/hevc", "HEVC (H.265)"),
+    AVC("video/avc", "H.264"),
+}
+
+/** Recording output: an encoded video file, or one uncompressed DNG per RAW frame. */
+enum class OutputMode { VIDEO, CINEMA_DNG }
 
 /** true = the HAL correction stage is enabled; all default OFF (Process Zero). */
 data class ProcessingToggles(
@@ -80,6 +95,10 @@ data class CaptureSettings(
     /** Encode at full sensor resolution instead of half (2x2 debayer scale). */
     val encodeFullRes: Boolean = false,
     val bitrateMbps: Int = 120,
+    /** Output video codec; native encoder falls back to HEVC if unavailable. */
+    val codec: VideoCodec = VideoCodec.HEVC,
+    /** VIDEO encodes to a single file; CINEMA_DNG writes one DNG per RAW frame. */
+    val outputMode: OutputMode = OutputMode.VIDEO,
     /** Apply the sensor IDT (camera RGB -> ACES AP1) before the log curve. */
     val acesIdt: Boolean = true,
     /** Installed .cube LUT name to preview-grade the viewfinder; null = off. */

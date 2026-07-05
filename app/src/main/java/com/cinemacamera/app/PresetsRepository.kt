@@ -4,8 +4,10 @@ import android.content.Context
 import com.cinemacamera.domain.CaptureSettings
 import com.cinemacamera.domain.ExposureSettings
 import com.cinemacamera.domain.LogProfile
+import com.cinemacamera.domain.OutputMode
 import com.cinemacamera.domain.Preset
 import com.cinemacamera.domain.ProcessingToggles
+import com.cinemacamera.domain.VideoCodec
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -53,6 +55,8 @@ class PresetsRepository @Inject constructor(
             put("logProfile", s.logProfile.name)
             put("encodeFullRes", s.encodeFullRes)
             put("bitrateMbps", s.bitrateMbps)
+            put("codec", s.codec.name)
+            put("outputMode", s.outputMode.name)
             put("acesIdt", s.acesIdt)
             put("previewLutName", s.previewLutName ?: JSONObject.NULL)
             val t = s.processing
@@ -98,6 +102,9 @@ class PresetsRepository @Inject constructor(
                     .getOrDefault(LogProfile.CINE_FLAT),
                 encodeFullRes = o.optBoolean("encodeFullRes", false),
                 bitrateMbps = o.optInt("bitrateMbps", 120),
+                codec = runCatching { VideoCodec.valueOf(o.optString("codec")) }.getOrDefault(VideoCodec.HEVC),
+                outputMode = runCatching { OutputMode.valueOf(o.optString("outputMode")) }
+                    .getOrDefault(OutputMode.VIDEO),
                 acesIdt = o.optBoolean("acesIdt", true),
                 previewLutName = if (o.isNull("previewLutName")) null
                     else o.optString("previewLutName").takeIf { it.isNotEmpty() },

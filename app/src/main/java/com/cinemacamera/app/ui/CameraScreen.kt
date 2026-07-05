@@ -5,9 +5,13 @@ import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,8 +24,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -34,21 +40,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cinemacamera.app.MainViewModel
 import com.cinemacamera.domain.Timecode
-import kotlinx.coroutines.delay
 
 @Composable
 fun CameraScreen(viewModel: MainViewModel) {
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    MaterialTheme(colorScheme = darkColorScheme(background = Viewfinder, surface = Viewfinder)) {
         val engineState by viewModel.engine.state.collectAsState()
         val stats by viewModel.engine.stats.collectAsState()
-        val gimbalState by viewModel.gimbal.state.collectAsState()
-        val sampleCount by viewModel.motion.sampleCount.collectAsState()
-        val probeReport by viewModel.probeReport.collectAsState()
         val uiMessage by viewModel.uiMessage.collectAsState()
         val isRecording by viewModel.isRecording.collectAsState()
         val scopeConfig by viewModel.scopeConfig.collectAsState()
@@ -58,29 +62,27 @@ fun CameraScreen(viewModel: MainViewModel) {
         val audioLevels by viewModel.engine.audioLevels.collectAsState()
 
         var chromeVisible by remember { mutableStateOf(true) }
-        var activePanel by remember { mutableStateOf(ActivePanel.NONE) }
+        var deckOpen by remember { mutableStateOf(false) }
+        var deckTab by remember { mutableStateOf(ActivePanel.LENS) }
 
-        var runningTimecode by remember { mutableStateOf<Timecode?>(null) }
-        LaunchedEffect(isRecording) {
-            while (isRecording) {
-                runningTimecode = viewModel.currentTimecode()
-                delay(1000)
+        // Free-running timecode: always shown in the glance strip, live while recording.
+        var timecode by remember { mutableStateOf<Timecode?>(null) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                timecode = runCatching { viewModel.currentTimecode() }.getOrNull()
+                kotlinx.coroutines.delay(1000)
             }
-            runningTimecode = null
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
-            // --- VIEWFINDER ------------------------------------------------
+        Box(modifier = Modifier.fillMaxSize().background(Viewfinder)) {
+
+            // --- VIEWFINDER --------------------------------------------------
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(
                         indication = null,
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        interactionSource = remember { MutableInteractionSource() }
                     ) { chromeVisible = !chromeVisible },
                 contentAlignment = Alignment.Center
             ) {
@@ -89,10 +91,7 @@ fun CameraScreen(viewModel: MainViewModel) {
                 } else {
                     Modifier.fillMaxSize()
                 }
-                Box(
-                    modifier = aspectModifier
-                        .background(Color.Black)
-                ) {
+                Box(modifier = aspectModifier.background(Color.Black)) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { context ->
@@ -101,16 +100,7 @@ fun CameraScreen(viewModel: MainViewModel) {
                                     override fun surfaceCreated(holder: SurfaceHolder) {
                                         viewModel.onPreviewSurfaceAvailable(holder.surface)
                                     }
-
-                                    override fun surfaceChanged(
-                                        holder: SurfaceHolder,
-                                        format: Int,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        // no-op
-                                    }
-
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
                                     override fun surfaceDestroyed(holder: SurfaceHolder) {
                                         viewModel.onPreviewSurfaceDestroyed()
                                     }
@@ -118,268 +108,340 @@ fun CameraScreen(viewModel: MainViewModel) {
                             }
                         }
                     )
-
-                    FramingGuideOverlay(
-                        guideAspect = settings.guideAspect,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    FramingGuideOverlay(guideAspect = settings.guideAspect, modifier = Modifier.fillMaxSize())
                 }
             }
 
-            // --- WAVEFORM SCOPE ------------------------------------------------
+            // --- WAVEFORM SCOPE (engaged via rail; sits above the MENU pill) --
             val wf = waveform
             if (scopeConfig.waveform && wf != null) {
                 WaveformOverlay(
                     data = wf,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(12.dp)
+                        .padding(start = 12.dp, bottom = 64.dp)
                 )
             }
 
-            // --- STATUS STRIP (top) ------------------------------------------------
+            // --- ZONE 1: GLANCE STRIP + audio (top-left chrome) ---------------
             AnimatedVisibility(
                 visible = chromeVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopStart)
+                modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
             ) {
                 Column {
-                    StatusStrip(
-                        viewModel = viewModel,
-                        probeReport = probeReport,
-                        engineState = engineState,
-                        stats = stats,
-                        settings = settings,
-                        gimbalState = gimbalState,
-                        sampleCount = sampleCount,
+                    GlanceStrip(
                         isRecording = isRecording,
-                        uiMessage = uiMessage,
+                        timecode = timecode,
                         deviceHealth = deviceHealth,
-                        runningTimecode = runningTimecode,
                     )
-                    if (isRecording || activePanel == ActivePanel.LENS) {
-                        VuMeter(
-                            levels = audioLevels,
-                            modifier = Modifier
-                                .background(StripBg)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .width(160.dp)
-                        )
+                    if (isRecording) {
+                        Spacer(Modifier.height(8.dp))
+                        VuMeter(levels = audioLevels, modifier = Modifier.width(150.dp))
+                        if (stats.framesDropped > 0) {
+                            Spacer(Modifier.height(6.dp))
+                            MonoText("DROP ${stats.framesDropped}", color = WarnAmber, size = 11)
+                        }
                     }
                 }
             }
 
-            // --- RIGHT RAIL (record button, scope chips, panel launchers) ------------------------------------------------
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp)
+            // --- ZONE 3: SCOPE RAIL (top-right chrome) ------------------------
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
             ) {
-                RecordButton(
-                    isRecording = isRecording,
-                    chromeVisible = chromeVisible,
-                    onClick = { viewModel.toggleRecording() },
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RailToggle("FC", scopeConfig.falseColor) { viewModel.updateScopes { it.copy(falseColor = !it.falseColor) } }
+                    RailToggle("ZBR", scopeConfig.zebras) { viewModel.updateScopes { it.copy(zebras = !it.zebras) } }
+                    RailToggle("PK", scopeConfig.focusPeaking) { viewModel.updateScopes { it.copy(focusPeaking = !it.focusPeaking) } }
+                    RailToggle("WFM", scopeConfig.waveform) { viewModel.updateScopes { it.copy(waveform = !it.waveform) } }
+                }
+            }
+
+            // --- TRANSIENT MESSAGE (feedback toast) ---------------------------
+            if (uiMessage != null && chromeVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (deckOpen) 218.dp else 20.dp)
+                        .glassPill()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    LabelText(uiMessage!!, color = TextPrimary, size = 12)
+                }
+            }
+
+            // --- THE DECK: MENU pill (closed) or docked sheet (open) ----------
+            AnimatedVisibility(
+                visible = chromeVisible && !deckOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
+            ) {
+                MenuPill(onClick = { deckOpen = true })
+            }
+
+            AnimatedVisibility(
+                visible = deckOpen,
+                enter = slideInVertically { it },
+                exit = slideOutVertically { it },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Deck(
+                    viewModel = viewModel,
+                    tab = deckTab,
+                    onTab = { deckTab = it },
+                    onClose = { deckOpen = false },
                 )
-
-                AnimatedVisibility(visible = chromeVisible, enter = fadeIn(), exit = fadeOut()) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        RightRailChips(
-                            viewModel = viewModel,
-                            scopeConfig = scopeConfig,
-                            activePanel = activePanel,
-                            onPanelSelected = { activePanel = if (activePanel == it) ActivePanel.NONE else it }
-                        )
-                    }
-                }
             }
 
-            // --- SIDE PANELS ------------------------------------------------
-            when (activePanel) {
-                ActivePanel.LENS -> Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                    SettingsPanel(viewModel = viewModel, onClose = { activePanel = ActivePanel.NONE })
-                }
-                ActivePanel.MOVE -> Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                    ProMovesPanel(viewModel = viewModel, onClose = { activePanel = ActivePanel.NONE })
-                }
-                ActivePanel.KIT -> Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                    PresetsPanel(viewModel = viewModel, onClose = { activePanel = ActivePanel.NONE })
-                }
-                ActivePanel.CLIPS -> Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                    ClipsPanel(viewModel = viewModel, onClose = { activePanel = ActivePanel.NONE })
-                }
-                ActivePanel.NONE -> {}
-            }
+            // --- ZONE 4: RECORD BUTTON (right edge, centered) -----------------
+            // Drawn last so it is never hidden — not by the chrome toggle, and
+            // not by the open deck either.
+            RecordButton(
+                isRecording = isRecording,
+                onClick = { viewModel.toggleRecording() },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 16.dp),
+            )
         }
     }
 }
 
+// =====================================================================
+// ZONE 1 — Glance strip
+// =====================================================================
+
 @Composable
-private fun StatusStrip(
-    viewModel: MainViewModel,
-    probeReport: com.cinemacamera.domain.ProbeReport?,
-    engineState: com.cinemacamera.domain.EngineState,
-    stats: com.cinemacamera.domain.StreamStats,
-    settings: com.cinemacamera.domain.CaptureSettings,
-    gimbalState: com.cinemacamera.domain.GimbalState,
-    sampleCount: Long,
+private fun GlanceStrip(
     isRecording: Boolean,
-    uiMessage: String?,
+    timecode: Timecode?,
     deviceHealth: com.cinemacamera.app.DeviceHealth,
-    runningTimecode: Timecode?,
 ) {
-    Column(
-        modifier = Modifier
-            .background(StripBg)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+    Row(
+        modifier = Modifier.glassPill().padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OverlayText("PHASE ${engineState.phase.name}")
-            Spacer(modifier = Modifier.width(12.dp))
-            val hidden = probeReport?.hiddenIds?.contains(engineState.cameraId) == true
-            OverlayText("CAM ${engineState.cameraId ?: "-"}${if (hidden) " (hidden)" else ""}")
-            Spacer(modifier = Modifier.width(12.dp))
-            OverlayText("${engineState.rawWidth}x${engineState.rawHeight} · ${settings.fps}fps")
-            Spacer(modifier = Modifier.width(12.dp))
-            OverlayText(
-                "cap ${stats.framesCaptured} drop ${stats.framesDropped} enc ${stats.framesEncoded} · ${"%.1f".format(stats.fps)}fps"
-            )
+        // Recording dot: green only while live, otherwise dim.
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(if (isRecording) LiveGreen else TextFaint)
+        )
+        Spacer(Modifier.width(9.dp))
+        MonoText(
+            text = timecode?.toString() ?: "--:--:--:--",
+            color = TextPrimary,
+            size = 14,
+            weight = androidx.compose.ui.text.font.FontWeight.Medium,
+        )
+
+        // Far end: battery / storage / thermal — grey unless past a threshold.
+        Spacer(Modifier.width(22.dp))
+        val battColor = when {
+            deviceHealth.batteryPct in 0..9 -> CriticalRed
+            deviceHealth.batteryPct in 0..19 -> WarnAmber
+            else -> TextDim
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-            if (isRecording) {
-                OverlayText("IMU $sampleCount")
-                Spacer(modifier = Modifier.width(12.dp))
-                if (runningTimecode != null) {
-                    OverlayText("TC $runningTimecode", color = AmberAccent)
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-            }
-            val dotColor = when {
-                gimbalState.connected -> Color(0xFF2ECC71)
-                gimbalState.deviceName != null -> Color(0xFF9E9E9E)
-                else -> Color(0xFFE74C3C)
-            }
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            OverlayText(gimbalState.deviceName ?: "no gimbal")
-            if (uiMessage != null) {
-                Spacer(modifier = Modifier.width(12.dp))
-                OverlayText(uiMessage, color = Color(0xFFFFEE58))
-            }
+        MonoText(
+            text = if (deviceHealth.batteryPct >= 0) "${deviceHealth.batteryPct}%" else "--",
+            color = battColor, size = 12,
+        )
+        Spacer(Modifier.width(12.dp))
+        val storColor = when {
+            deviceHealth.freeStorageGb in 0f..0.999f -> CriticalRed
+            deviceHealth.freeStorageGb in 0f..4.999f -> WarnAmber
+            else -> TextDim
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-            val battColor = when {
-                deviceHealth.batteryPct in 0..9 -> Color(0xFFE53935)
-                deviceHealth.batteryPct in 0..19 -> AmberAccent
-                else -> Color.White
-            }
-            OverlayText(
-                if (deviceHealth.batteryPct >= 0) "BATT ${deviceHealth.batteryPct}%" else "BATT --",
-                color = battColor,
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            val thermColor = when (deviceHealth.thermalStatus) {
-                "CRIT" -> Color(0xFFE53935)
-                "HOT" -> AmberAccent
-                else -> Color.White
-            }
-            OverlayText("THERM ${deviceHealth.thermalStatus}", color = thermColor)
-            Spacer(modifier = Modifier.width(12.dp))
-            val storageColor = when {
-                deviceHealth.freeStorageGb in 0f..0.999f -> Color(0xFFE53935)
-                deviceHealth.freeStorageGb in 0f..4.999f -> AmberAccent
-                else -> Color.White
-            }
-            OverlayText(
-                if (deviceHealth.freeStorageGb >= 0f) "STOR %.1fGB".format(deviceHealth.freeStorageGb) else "STOR --",
-                color = storageColor,
-            )
+        MonoText(
+            text = if (deviceHealth.freeStorageGb >= 0f) "%.1fGB".format(deviceHealth.freeStorageGb) else "--",
+            color = storColor, size = 12,
+        )
+        // Thermal only appears when it actually matters.
+        val thermColor = when (deviceHealth.thermalStatus) {
+            "CRIT" -> CriticalRed
+            "HOT" -> WarnAmber
+            else -> null
+        }
+        if (thermColor != null) {
+            Spacer(Modifier.width(12.dp))
+            MonoText(text = deviceHealth.thermalStatus, color = thermColor, size = 12)
         }
     }
 }
 
-@Composable
-private fun RightRailChips(
-    viewModel: MainViewModel,
-    scopeConfig: com.cinemacamera.domain.ScopeConfig,
-    activePanel: ActivePanel,
-    onPanelSelected: (ActivePanel) -> Unit,
-) {
-    Column(horizontalAlignment = Alignment.End) {
-        RailChip("FC", scopeConfig.falseColor) { viewModel.updateScopes { it.copy(falseColor = !it.falseColor) } }
-        Spacer(modifier = Modifier.height(6.dp))
-        RailChip("ZBR", scopeConfig.zebras) { viewModel.updateScopes { it.copy(zebras = !it.zebras) } }
-        Spacer(modifier = Modifier.height(6.dp))
-        RailChip("PK", scopeConfig.focusPeaking) { viewModel.updateScopes { it.copy(focusPeaking = !it.focusPeaking) } }
-        Spacer(modifier = Modifier.height(6.dp))
-        RailChip("WFM", scopeConfig.waveform) { viewModel.updateScopes { it.copy(waveform = !it.waveform) } }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        RailChip("LENS", activePanel == ActivePanel.LENS) { onPanelSelected(ActivePanel.LENS) }
-        Spacer(modifier = Modifier.height(6.dp))
-        RailChip("MOVE", activePanel == ActivePanel.MOVE) { onPanelSelected(ActivePanel.MOVE) }
-        Spacer(modifier = Modifier.height(6.dp))
-        RailChip("KIT", activePanel == ActivePanel.KIT) { onPanelSelected(ActivePanel.KIT) }
-        Spacer(modifier = Modifier.height(6.dp))
-        RailChip("CLIPS", activePanel == ActivePanel.CLIPS) { onPanelSelected(ActivePanel.CLIPS) }
-    }
-}
+// =====================================================================
+// ZONE 3 — Scope rail toggle (green when engaged)
+// =====================================================================
 
 @Composable
-private fun RailChip(text: String, active: Boolean, onClick: () -> Unit) {
-    val color = if (active) AmberAccent else Color(0xFFBDBDBD)
+private fun RailToggle(text: String, engaged: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(999.dp)
+    val fill = if (engaged) LiveGreen.copy(alpha = 0.16f) else GlassFill
+    val borderColor = if (engaged) LiveGreen else GlassBorder
+    val textColor = if (engaged) LiveGreen else TextDim
     Box(
         modifier = Modifier
-            .height(40.dp)
-            .width(56.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.5f))
-            .border(width = 1.dp, color = color, shape = RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick),
+            .height(34.dp)
+            .clip(shape)
+            .background(fill)
+            .border(width = 1.dp, color = borderColor, shape = shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        OverlayText(text, color = color)
+        LabelText(text = text, color = textColor, size = 12, weight = androidx.compose.ui.text.font.FontWeight.SemiBold)
     }
 }
 
-@Composable
-private fun RecordButton(
-    isRecording: Boolean,
-    chromeVisible: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (!chromeVisible && !isRecording) return
+// =====================================================================
+// ZONE 4 — Record button (red; always visible)
+// =====================================================================
 
-    val outerSize = if (chromeVisible) 72.dp else 20.dp
-    val innerSize = when {
-        !chromeVisible -> 14.dp
-        isRecording -> 60.dp
-        else -> 28.dp
-    }
+@Composable
+private fun RecordButton(isRecording: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .size(outerSize)
+            .size(66.dp)
             .clip(CircleShape)
-            .then(
-                if (chromeVisible) Modifier.border(width = 4.dp, color = RecordRed, shape = CircleShape)
-                else Modifier
-            )
+            .background(Color.Black.copy(alpha = 0.35f))
+            .border(width = 3.dp, color = CriticalRed, shape = CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
+        val innerShape = if (isRecording) RoundedCornerShape(6.dp) else CircleShape
+        val innerSize = if (isRecording) 26.dp else 50.dp
         Box(
             modifier = Modifier
                 .size(innerSize)
-                .clip(if (isRecording && chromeVisible) RoundedCornerShape(4.dp) else CircleShape)
-                .background(RecordRed)
+                .clip(innerShape)
+                .background(CriticalRed)
         )
+    }
+}
+
+// =====================================================================
+// THE DECK
+// =====================================================================
+
+@Composable
+private fun MenuPill(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .glassPill()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LabelText("MENU", color = TextPrimary, size = 13, weight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Spacer(Modifier.width(8.dp))
+        Chevron(pointingUp = true, color = TextDim)
+    }
+}
+
+@Composable
+private fun Deck(
+    viewModel: MainViewModel,
+    tab: ActivePanel,
+    onTab: (ActivePanel) -> Unit,
+    onClose: () -> Unit,
+) {
+    val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(210.dp)
+            .clip(shape)
+            .background(DeckFill)
+            .border(width = 1.dp, color = DeckBorder, shape = shape)
+    ) {
+        // Close chevron centered on the top edge.
+        Box(
+            modifier = Modifier.fillMaxWidth().height(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(48.dp)
+                    .fillMaxHeight()
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Chevron(pointingUp = false, color = TextDim)
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+            // Tab rail down the left edge.
+            Column(
+                modifier = Modifier.width(80.dp).fillMaxHeight().padding(start = 10.dp, top = 2.dp),
+                horizontalAlignment = Alignment.Start,
+            ) {
+                DeckTab("MOVE", tab == ActivePanel.MOVE) { onTab(ActivePanel.MOVE) }
+                DeckTab("LENS", tab == ActivePanel.LENS) { onTab(ActivePanel.LENS) }
+                DeckTab("CLIPS", tab == ActivePanel.CLIPS) { onTab(ActivePanel.CLIPS) }
+            }
+
+            // Content for the active tab, scrolls within the deck.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(start = 12.dp, end = 16.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when (tab) {
+                    ActivePanel.MOVE -> MovesDeck(viewModel)
+                    ActivePanel.LENS -> LensDeck(viewModel)
+                    ActivePanel.CLIPS -> ClipsDeck(viewModel)
+                    ActivePanel.NONE -> {}
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeckTab(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .padding(top = 3.dp, bottom = 3.dp, end = 6.dp)
+            .clip(shape)
+            .background(if (selected) SelectedFill else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        LabelText(
+            text = text,
+            color = if (selected) TextPrimary else TextDim,
+            size = 12,
+            weight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium,
+        )
+    }
+}
+
+/** A small chevron drawn with two strokes; points up (open) or down (close). */
+@Composable
+private fun Chevron(pointingUp: Boolean, color: Color) {
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(width = 16.dp, height = 10.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 2.dp.toPx()
+        if (pointingUp) {
+            drawLine(color, Offset(0f, h), Offset(w / 2f, 0f), stroke, StrokeCap.Round)
+            drawLine(color, Offset(w / 2f, 0f), Offset(w, h), stroke, StrokeCap.Round)
+        } else {
+            drawLine(color, Offset(0f, 0f), Offset(w / 2f, h), stroke, StrokeCap.Round)
+            drawLine(color, Offset(w / 2f, h), Offset(w, 0f), stroke, StrokeCap.Round)
+        }
     }
 }

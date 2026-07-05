@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "audio_capture.h"
+#include "dng_writer.h"
 #include "encoder.h"
 #include "gl_debayer.h"
 #include "log_util.h"
@@ -27,9 +28,11 @@ RingBuffer g_ring;
 VideoEncoder g_encoder;
 AudioCapture g_audio;
 GlDebayer g_gl;
+DngWriter g_dng;
 std::thread g_renderThread;
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_encoding{false};
+std::atomic<bool> g_dngActive{false};
 std::atomic<bool> g_audioEnabled{false};
 std::atomic<int64_t> g_framesEncoded{0};
 // Sensor timestamp (CLOCK_BOOTTIME ns) of the first encoded video frame, or
@@ -215,11 +218,13 @@ void renderLoop() {
         if (!g_ring.pop(&data, &ts, 50)) continue;
 
         const bool encodeThis = g_encoding.load(std::memory_order_acquire) && g_gl.hasEncoder();
-        // The encoder has priority: shed the viewfinder draw when the ring
-        // starts backing up so recording never drops below sensor rate.
-        const bool drawPreviewThis = g_gl.hasPreview() && (!encodeThis || g_ring.count() <= 2);
-        if (drawPreviewThis || encodeThis) {
+        const bool dngThis = g_dngActive.load(std::memory_order_acquire);
+        // The encoder/DNG writer has priority: shed the viewfinder draw when
+        // the ring starts backing up so recording never drops below sensor rate.
+        const bool drawPreviewThis = g_gl.hasPreview() && (!(encodeThis || dngThis) || g_ring.count() <= 2);
+        if (drawPreviewThis || encodeThis || dngThis) {
             g_gl.uploadFrame(data);
+            if (dngThis) g_dng.push(data);
             LookParams look;
             {
                 std::lock_guard<std::mutex> l(g_lookM);
@@ -404,9 +409,11 @@ Java_com_cinemacamera_camera_NativePipeline_getWaveform(JNIEnv* env, jobject, jb
 JNIEXPORT jboolean JNICALL
 Java_com_cinemacamera_camera_NativePipeline_startEncoder(JNIEnv* env, jobject, jstring jpath,
                                                          jint outW, jint outH, jint fps,
-                                                         jint bitrateBps, jboolean audioEnabled) {
+                                                         jint bitrateBps, jboolean audioEnabled,
+                                                         jstring jcodec) {
     if (g_encoding.load() || !g_running.load()) return JNI_FALSE;
     const char* path = env->GetStringUTFChars(jpath, nullptr);
+    const char* codec = env->GetStringUTFChars(jcodec, nullptr);
 
     bool audioOk = false;
     if (audioEnabled) {
@@ -416,8 +423,9 @@ Java_com_cinemacamera_camera_NativePipeline_startEncoder(JNIEnv* env, jobject, j
         }
     }
 
-    bool ok = g_encoder.start(path, outW, outH, fps, bitrateBps, audioOk);
+    bool ok = g_encoder.start(path, outW, outH, fps, bitrateBps, audioOk, codec);
     env->ReleaseStringUTFChars(jpath, path);
+    env->ReleaseStringUTFChars(jcodec, codec);
     if (!ok) {
         if (audioOk) g_audio.stop();
         g_encoder.stop();
@@ -473,10 +481,57 @@ Java_com_cinemacamera_camera_NativePipeline_framesDropped(JNIEnv*, jobject) {
     return g_ring.dropped();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_cinemacamera_camera_NativePipeline_startDngSequence(
+        JNIEnv* env, jobject, jstring jdir, jstring jstem, jint width, jint height, jint cfa,
+        jint black, jint white, jfloatArray jcolorMatrix1, jint illuminant1, jfloatArray jneutral,
+        jstring jmodel) {
+    if (g_dngActive.load() || !g_running.load()) return JNI_FALSE;
+    if (env->GetArrayLength(jcolorMatrix1) < 9 || env->GetArrayLength(jneutral) < 3) return JNI_FALSE;
+
+    const char* dir = env->GetStringUTFChars(jdir, nullptr);
+    const char* stem = env->GetStringUTFChars(jstem, nullptr);
+    const char* model = env->GetStringUTFChars(jmodel, nullptr);
+    jfloat* colorMatrix1 = env->GetFloatArrayElements(jcolorMatrix1, nullptr);
+    jfloat* neutral = env->GetFloatArrayElements(jneutral, nullptr);
+
+    bool ok = g_dng.start(dir, stem, width, height, cfa, black, white, colorMatrix1, illuminant1,
+                          neutral, model);
+
+    env->ReleaseFloatArrayElements(jneutral, neutral, JNI_ABORT);
+    env->ReleaseFloatArrayElements(jcolorMatrix1, colorMatrix1, JNI_ABORT);
+    env->ReleaseStringUTFChars(jmodel, model);
+    env->ReleaseStringUTFChars(jstem, stem);
+    env->ReleaseStringUTFChars(jdir, dir);
+
+    if (ok) g_dngActive.store(true, std::memory_order_release);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_cinemacamera_camera_NativePipeline_stopDngSequence(JNIEnv*, jobject) {
+    if (!g_dngActive.load()) return 0;
+    g_dngActive.store(false, std::memory_order_release);
+    return g_dng.stop();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_cinemacamera_camera_NativePipeline_dngFramesWritten(JNIEnv*, jobject) {
+    return g_dng.framesWritten();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_cinemacamera_camera_NativePipeline_dngFramesDropped(JNIEnv*, jobject) {
+    return g_dng.dropped();
+}
+
 JNIEXPORT void JNICALL
 Java_com_cinemacamera_camera_NativePipeline_release(JNIEnv* env, jobject obj) {
     if (g_encoding.load()) {
         Java_com_cinemacamera_camera_NativePipeline_stopEncoder(env, obj);
+    }
+    if (g_dngActive.load()) {
+        Java_com_cinemacamera_camera_NativePipeline_stopDngSequence(env, obj);
     }
     g_running.store(false, std::memory_order_release);
     g_ring.wake();

@@ -8,3 +8,26 @@ local.properties
 captures/
 .externalNativeBuild/
 .DS_Store
+
+# Signing material — never commit to a public repo
+*.jks
+*.keystore
+*.p12
+keystore.properties
+signing.properties
+
+# Service configs / secrets
+google-services.json
+.env
+.env.*
+secrets.properties
+
+# Build artifacts
+*.apk
+*.aab
+
+# Recorded media / test footage (should live outside the repo)
+*.mp4
+*.dng
+*.raw
+*.gcsv

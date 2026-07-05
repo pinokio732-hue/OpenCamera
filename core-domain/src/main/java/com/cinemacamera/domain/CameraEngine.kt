@@ -1,6 +1,7 @@
 package com.cinemacamera.domain
 
 import android.view.Surface
+import java.io.File
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -32,6 +33,17 @@ interface CameraEngine {
 
     /** Stop encoding. Returns null if not recording. */
     suspend fun stopRecording(): RecordingResult?
+
+    /**
+     * Begin a CinemaDNG image sequence: one uncompressed DNG per RAW frame
+     * written into [dir] as `<stem>_NNNNNN.dng`. Same IMU/timecode-anchor
+     * contract as [startRecording] — [firstRecordedFrameTimestampNs] gets set
+     * the same way, so the caller drives gcsv/IMU capture identically.
+     */
+    fun startDngRecording(dir: File, stem: String): Boolean
+
+    /** Stop the DNG sequence, draining any still-queued frames. Returns frames written. */
+    suspend fun stopDngRecording(): Long
 
     /** Sensor timestamp (ns, elapsedRealtime clock) of the first recorded frame; 0 if unknown. */
     fun firstRecordedFrameTimestampNs(): Long

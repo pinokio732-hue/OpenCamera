@@ -1,6 +1,9 @@
 package com.cinemacamera.remote
 
 import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.http.ContentDisposition
@@ -32,6 +35,9 @@ import org.json.JSONObject
 private const val TAG = "RemoteServer"
 private const val PORT = 8080
 
+/** Service type OpenMotionFX Nodes/Conductor discover cameras under. */
+private const val NSD_SERVICE_TYPE = "_openmotionfx._tcp."
+
 /**
  * Embedded Ktor/CIO HTTP server that runs in-process and exposes the "Laptop
  * Director" web control panel + REST API described in V10a. Holds no camera
@@ -50,6 +56,9 @@ class RemoteServer @Inject constructor(
     @Volatile
     private var engine: ApplicationEngine? = null
 
+    @Volatile
+    private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
+
     val pin: String get() = auth.pin
 
     fun regeneratePin(): String = auth.regeneratePin()
@@ -66,6 +75,12 @@ class RemoteServer @Inject constructor(
             routing {
                 get("/") { serveIndex(call) }
                 get("/index.html") { serveIndex(call) }
+
+                // Fonts served from assets so the web UI matches the app's type
+                // (Manrope for chrome, JetBrains Mono for telemetry). No auth:
+                // the pairing screen needs them too.
+                get("/fonts/manrope.ttf") { serveAsset(call, "web/fonts/manrope.ttf") }
+                get("/fonts/jetbrains-mono.ttf") { serveAsset(call, "web/fonts/jetbrains-mono.ttf") }
 
                 post("/api/pair") { handlePair(call) }
 
@@ -182,12 +197,70 @@ class RemoteServer @Inject constructor(
             }
         }.start(wait = false)
         Log.i(TAG, "Remote server started on port $PORT, pin=${auth.pin}")
+        registerNsd()
     }
 
     fun stop() {
+        unregisterNsd()
         engine?.stop(500, 1000)
         engine = null
         controller = null
+    }
+
+    /**
+     * Advertises this camera as an OpenMotionFX Node under `_openmotionfx._tcp`
+     * so a future Conductor can discover it via NSD/mDNS, the same way it would
+     * discover any other Node. Best-effort: failure must never break the REST
+     * server, which works fine without it.
+     */
+    private fun registerNsd() {
+        runCatching {
+            val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+                ?: return
+            val sanitizedModel = Build.MODEL.replace(' ', '-')
+            val serviceInfo = NsdServiceInfo().apply {
+                serviceName = "OpenCamera-$sanitizedModel"
+                serviceType = NSD_SERVICE_TYPE
+                port = PORT
+                setAttribute("role", "camera")
+                setAttribute("api", "rest")
+                setAttribute("ver", "0")
+                setAttribute("app", "opencamera")
+            }
+            val listener = object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(info: NsdServiceInfo) {
+                    Log.i(TAG, "NSD registered: ${info.serviceName}")
+                }
+
+                override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
+                    Log.w(TAG, "NSD registration failed for ${info.serviceName}: code=$errorCode")
+                }
+
+                override fun onServiceUnregistered(info: NsdServiceInfo) {
+                    Log.i(TAG, "NSD unregistered: ${info.serviceName}")
+                }
+
+                override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {
+                    Log.w(TAG, "NSD unregistration failed for ${info.serviceName}: code=$errorCode")
+                }
+            }
+            nsdRegistrationListener = listener
+            nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure { e ->
+            Log.w(TAG, "NSD registration threw, continuing without discovery", e)
+        }
+    }
+
+    private fun unregisterNsd() {
+        runCatching {
+            val listener = nsdRegistrationListener ?: return
+            val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+                ?: return
+            nsdManager.unregisterService(listener)
+        }.onFailure { e ->
+            Log.w(TAG, "NSD unregistration threw", e)
+        }
+        nsdRegistrationListener = null
     }
 
     /** Best-effort site-local IPv4 address for the "connect from your laptop" URL. */
@@ -214,6 +287,15 @@ class RemoteServer @Inject constructor(
     private suspend fun serveIndex(call: ApplicationCall) {
         val bytes = context.assets.open("web/index.html").use { it.readBytes() }
         call.respondBytes(bytes, ContentType.Text.Html)
+    }
+
+    private suspend fun serveAsset(call: ApplicationCall, assetPath: String) {
+        val bytes = runCatching { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull()
+        if (bytes == null) {
+            call.respond(HttpStatusCode.NotFound)
+        } else {
+            call.respondBytes(bytes, ContentType("font", "ttf"))
+        }
     }
 
     private suspend fun handlePair(call: ApplicationCall) {

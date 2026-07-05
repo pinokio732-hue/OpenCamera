@@ -4,26 +4,22 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,50 +31,42 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// --- Shared palette -----------------------------------------------------
+// Shared control primitives, all speaking the Theme.kt design language.
+// Persistent selections use white emphasis; green is reserved for live
+// state and lives on the HUD (scope rail / record), not in these controls.
 
-val AmberAccent = Color(0xFFFFB300)
-val RecordRed = Color(0xFFE53935)
-val PanelBg = Color(0xFF0A0A0A).copy(alpha = 0.92f)
-val StripBg = Color.Black.copy(alpha = 0.55f)
+enum class ActivePanel { NONE, LENS, MOVE, CLIPS }
 
-enum class ActivePanel { NONE, LENS, MOVE, KIT, CLIPS }
-
+/** Manrope chrome label. Kept as the historical name used across panels. */
 @Composable
-fun OverlayText(text: String, modifier: Modifier = Modifier, color: Color = Color.White) {
-    Text(
-        text = text,
-        color = color,
-        fontSize = 11.sp,
-        fontFamily = FontFamily.Monospace,
-        modifier = modifier
-    )
+fun OverlayText(text: String, modifier: Modifier = Modifier, color: Color = TextPrimary) {
+    LabelText(text = text, modifier = modifier, color = color, size = 12)
 }
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        color = Color(0xFF9E9E9E),
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold,
-        fontFamily = FontFamily.Monospace,
-        modifier = modifier.padding(top = 10.dp, bottom = 4.dp)
+    LabelText(
+        text = text.uppercase(),
+        color = TextDim,
+        size = 11,
+        weight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+        modifier = modifier.padding(top = 14.dp, bottom = 6.dp),
     )
 }
 
-/** Small bordered rounded chip; amber border/text when [selected]. */
+/**
+ * A glass pill chip. A persistent [selected] choice is shown with white
+ * emphasis (fill + border + bright text); unselected chips are quiet glass.
+ * For LIVE toggles (scopes, record) use the HUD's own green chip instead.
+ */
 @Composable
 fun Chip(
     text: String,
@@ -86,22 +74,21 @@ fun Chip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val color = if (selected) AmberAccent else Color(0xFFBDBDBD)
+    val shape = RoundedCornerShape(999.dp)
+    val fill = if (selected) SelectedFill else GlassFill
+    val borderColor = if (selected) SelectedBorder else GlassBorder
+    val textColor = if (selected) TextPrimary else TextDim
     Box(
         modifier = modifier
-            .height(28.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .border(width = 1.dp, color = color, shape = RoundedCornerShape(6.dp))
+            .height(30.dp)
+            .clip(shape)
+            .background(fill)
+            .border(width = 1.dp, color = borderColor, shape = shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = color,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-        )
+        LabelText(text = text, color = textColor, size = 11, weight = androidx.compose.ui.text.font.FontWeight.Medium)
     }
 }
 
@@ -131,16 +118,20 @@ fun SwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .height(40.dp),
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OverlayText(label)
+        OverlayText(label, color = if (checked) TextPrimary else TextDim)
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = AmberAccent,
-                checkedTrackColor = AmberAccent.copy(alpha = 0.4f),
+                checkedThumbColor = Viewfinder,
+                checkedTrackColor = TextPrimary,
+                checkedBorderColor = TextPrimary,
+                uncheckedThumbColor = TextDim,
+                uncheckedTrackColor = Color.Transparent,
+                uncheckedBorderColor = GlassBorder,
             )
         )
     }
@@ -165,15 +156,17 @@ fun LabeledSlider(
             steps = steps,
             onValueChangeFinished = onValueChangeFinished,
             colors = SliderDefaults.colors(
-                thumbColor = AmberAccent,
-                activeTrackColor = AmberAccent,
-                inactiveTrackColor = Color(0xFF444444),
+                thumbColor = TextPrimary,
+                activeTrackColor = TextPrimary,
+                inactiveTrackColor = Color.White.copy(alpha = 0.14f),
+                activeTickColor = Viewfinder,
+                inactiveTickColor = TextFaint,
             )
         )
     }
 }
 
-/** Labeled single-line text input in a bordered box, e.g. for the SLATE roll/scene/take fields. */
+/** Labeled single-line text input in a glass box (slate fields, names). */
 @Composable
 fun LabeledTextField(
     label: String,
@@ -183,100 +176,65 @@ fun LabeledTextField(
     numeric: Boolean = false,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        OverlayText(label)
+        OverlayText(label, color = TextDim)
         Spacer(modifier = Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .border(width = 1.dp, color = Color(0xFF757575), shape = RoundedCornerShape(6.dp))
-                .padding(horizontal = 8.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                ),
-                keyboardOptions = if (numeric) {
-                    KeyboardOptions(keyboardType = KeyboardType.Number)
-                } else {
-                    KeyboardOptions.Default
-                },
-                cursorBrush = SolidColor(AmberAccent),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        GlassField(value = value, onValueChange = onValueChange, numeric = numeric)
     }
 }
 
-/** Right-side slide-in translucent panel; only one shown at a time by caller. */
+/** The bare glass-bordered text box, reused by LabeledTextField and panels. */
 @Composable
-fun SidePanel(
-    title: String,
-    onClose: () -> Unit,
+fun GlassField(
+    value: String,
+    onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    numeric: Boolean = false,
 ) {
-    Column(
+    val shape = RoundedCornerShape(8.dp)
+    Box(
         modifier = modifier
-            .fillMaxHeight()
-            .width(340.dp)
-            .background(PanelBg)
-            .padding(12.dp)
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(shape)
+            .background(GlassFill)
+            .border(width = 1.dp, color = GlassBorder, shape = shape)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                color = AmberAccent,
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = TextPrimary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-            )
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .width(40.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .border(width = 1.dp, color = Color(0xFF757575), shape = RoundedCornerShape(6.dp))
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center
-            ) {
-                OverlayText("X")
-            }
-        }
-        HorizontalDivider(color = Color(0xFF333333), modifier = Modifier.padding(vertical = 8.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-        ) {
-            content()
-        }
+                fontFamily = JetBrainsMono,
+            ),
+            keyboardOptions = if (numeric) {
+                KeyboardOptions(keyboardType = KeyboardType.Number)
+            } else {
+                KeyboardOptions.Default
+            },
+            cursorBrush = SolidColor(TextPrimary),
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
-/** Two thin stacked VU bars for [levels] = [left, right] peak, each in [0, 1]. */
+/**
+ * Two thin audio bars for [levels] = [left, right] peak, each in [0, 1].
+ * The fill is the live green→amber→red gradient scaled to the level.
+ */
 @Composable
 fun VuMeter(levels: FloatArray, modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
         VuBar(peakSample = levels.getOrElse(0) { 0f }, modifier = Modifier.fillMaxWidth())
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         VuBar(peakSample = levels.getOrElse(1) { 0f }, modifier = Modifier.fillMaxWidth())
     }
 }
 
-/** One VU bar: an instant level fill plus a peak-hold marker that decays over ~1s. */
+/** One VU bar: an instant level fill plus a peak-hold marker that decays. */
 @Composable
 private fun VuBar(peakSample: Float, modifier: Modifier = Modifier) {
     var barLevel by remember { mutableFloatStateOf(0f) }
@@ -286,8 +244,6 @@ private fun VuBar(peakSample: Float, modifier: Modifier = Modifier) {
         if (peakSample > barLevel) barLevel = peakSample.coerceIn(0f, 1f)
         if (peakSample > peakHold) peakHold = peakSample.coerceIn(0f, 1f)
     }
-    // Continuous decay: the bar itself falls fast (~0.3s), the peak marker
-    // holds and falls slowly (~1s), like a hardware VU meter.
     LaunchedEffect(Unit) {
         while (true) {
             delay(16)
@@ -296,20 +252,24 @@ private fun VuBar(peakSample: Float, modifier: Modifier = Modifier) {
         }
     }
 
-    Canvas(modifier = modifier.height(5.dp)) {
-        drawRect(color = Color(0xFF222222), size = size)
+    Canvas(modifier = modifier.height(4.dp)) {
+        // track
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.08f),
+            size = size,
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
+        )
         val levelWidth = size.width * barLevel
         if (levelWidth > 0f) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    listOf(Color(0xFF2ECC71), Color(0xFFFFEB3B), Color(0xFFE53935))
-                ),
+            drawRoundRect(
+                brush = AudioLevelBrush,
                 size = Size(levelWidth, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
             )
         }
-        val peakX = size.width * peakHold
+        val peakX = (size.width * peakHold).coerceIn(0f, size.width)
         drawLine(
-            color = Color.White,
+            color = TextPrimary,
             start = Offset(peakX, 0f),
             end = Offset(peakX, size.height),
             strokeWidth = 2f,

@@ -22,6 +22,7 @@ import com.cinemacamera.domain.CaptureSettings
 import com.cinemacamera.domain.EnginePhase
 import com.cinemacamera.domain.GimbalLink
 import com.cinemacamera.domain.MotionCapture
+import com.cinemacamera.domain.OutputMode
 import com.cinemacamera.domain.Preset
 import com.cinemacamera.domain.ProbeReport
 import com.cinemacamera.domain.RecordingResult
@@ -158,6 +159,8 @@ class MainViewModel @Inject constructor(
     /** Context captured at record-start, consumed at record-stop to write the JSON sidecar. */
     private data class ActiveTake(
         val slate: SlateInfo,
+        val outputMode: OutputMode,
+        /** The .mp4 file (VIDEO) or the take's own folder (CINEMA_DNG). */
         val videoFile: File,
         val gcsvFile: File,
         val jsonFile: File,
@@ -167,6 +170,11 @@ class MainViewModel @Inject constructor(
         val width: Int,
         val height: Int,
         val logProfile: String,
+        val focalLengthMm: Float,
+        val sensorWidthMm: Float,
+        val sensorHeightMm: Float,
+        val focusDiopters: Float,
+        val exposure: com.cinemacamera.domain.ExposureSettings,
     )
 
     private var activeTake: ActiveTake? = null
@@ -425,62 +433,123 @@ class MainViewModel @Inject constructor(
     fun toggleRecording() {
         if (isRecording.value) {
             viewModelScope.launch {
-                val res = engine.stopRecording()
-                val imuSamples = motion.stopSession()
-                if (res == null) {
-                    uiMessage.value = "Stop failed: not recording"
-                    return@launch
-                }
-                val take = res.videoFile.nameWithoutExtension
-                val warn = if (imuSamples == 0L && res.frameCount > 0) " — WARNING: no IMU sync data" else ""
-                val tc = recordingStartTimecode.value?.let { " · TC $it" } ?: ""
-                uiMessage.value = "$take: ${res.frameCount} frames, $imuSamples IMU samples$warn$tc"
-
-                // Write the slate sidecar and auto-increment the take number, but
-                // only for a take we actually started ourselves (defensive: engine
-                // could in theory report a stop we didn't initiate).
-                activeTake?.let { active ->
-                    withContext(Dispatchers.IO) { writeSlateSidecar(active, res, imuSamples) }
+                val active = activeTake
+                if (active?.outputMode == OutputMode.CINEMA_DNG) {
+                    val frames = engine.stopDngRecording()
+                    val imuSamples = motion.stopSession()
+                    val warn = if (imuSamples == 0L && frames > 0) " — WARNING: no IMU sync data" else ""
+                    val tc = recordingStartTimecode.value?.let { " · TC $it" } ?: ""
+                    uiMessage.value = "${active.videoFile.name}: $frames DNG frames, $imuSamples IMU samples$warn$tc"
+                    withContext(Dispatchers.IO) { writeDngSidecar(active, frames, imuSamples) }
                     updateSlate { it.copy(take = it.take + 1) }
+                    activeTake = null
+                } else {
+                    val res = engine.stopRecording()
+                    val imuSamples = motion.stopSession()
+                    if (res == null) {
+                        uiMessage.value = "Stop failed: not recording"
+                        return@launch
+                    }
+                    val take = res.videoFile.nameWithoutExtension
+                    val warn = if (imuSamples == 0L && res.frameCount > 0) " — WARNING: no IMU sync data" else ""
+                    val tc = recordingStartTimecode.value?.let { " · TC $it" } ?: ""
+                    uiMessage.value = "$take: ${res.frameCount} frames, $imuSamples IMU samples$warn$tc"
+
+                    // Write the slate sidecar and auto-increment the take number, but
+                    // only for a take we actually started ourselves (defensive: engine
+                    // could in theory report a stop we didn't initiate).
+                    active?.let { a ->
+                        withContext(Dispatchers.IO) { writeSlateSidecar(a, res, imuSamples) }
+                        updateSlate { it.copy(take = it.take + 1) }
+                    }
+                    activeTake = null
                 }
-                activeTake = null
             }
         } else {
             viewModelScope.launch {
                 val clipsDir = clipsDir()
                 clipsDir.mkdirs()
                 val slate = slateInfo.value
-                var stem = slate.fileStem()
-                if (File(clipsDir, "$stem.mp4").exists() || File(clipsDir, "$stem.gcsv").exists()) {
-                    // Defensive: don't clobber an existing take with the same slate.
-                    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                    stem = "${stem}_$timestamp"
-                }
-                val videoFile = File(clipsDir, "$stem.mp4")
-                val gcsvFile = File(clipsDir, "$stem.gcsv")
-                val jsonFile = File(clipsDir, "$stem.json")
-
-                val startTc = timecodeSource.currentTimecode(engine.settings.value.fps)
-                recordingStartTimecode.value = startTc
-
                 val settingsNow = engine.settings.value
                 val stateNow = engine.state.value
-                activeTake = ActiveTake(
-                    slate = slate,
-                    videoFile = videoFile,
-                    gcsvFile = gcsvFile,
-                    jsonFile = jsonFile,
-                    createdAt = Instant.now().toString(),
-                    timecodeStart = startTc.toString(),
-                    fps = settingsNow.fps,
-                    width = stateNow.rawWidth,
-                    height = stateNow.rawHeight,
-                    logProfile = settingsNow.logProfile.name,
-                )
+                val startTc = timecodeSource.currentTimecode(settingsNow.fps)
+                recordingStartTimecode.value = startTc
+                val sensorNow = engine.sensors.value.find { it.id == settingsNow.sensorId }
+                    ?: engine.sensors.value.firstOrNull()
 
-                motion.startSession(gcsvFile)
-                motion.setTimecodeStart(startTc.toString())
-                engine.startRecording(RecordingTarget(videoFile, gcsvFile))
+                if (settingsNow.outputMode == OutputMode.CINEMA_DNG) {
+                    var stem = slate.fileStem()
+                    if (File(clipsDir, stem).exists()) {
+                        // Defensive: don't clobber an existing take with the same slate.
+                        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                        stem = "${stem}_$timestamp"
+                    }
+                    val dngDir = File(clipsDir, stem)
+                    dngDir.mkdirs()
+                    val gcsvFile = File(dngDir, "$stem.gcsv")
+                    val jsonFile = File(dngDir, "$stem.json")
+
+                    activeTake = ActiveTake(
+                        slate = slate,
+                        outputMode = OutputMode.CINEMA_DNG,
+                        videoFile = dngDir,
+                        gcsvFile = gcsvFile,
+                        jsonFile = jsonFile,
+                        createdAt = Instant.now().toString(),
+                        timecodeStart = startTc.toString(),
+                        fps = settingsNow.fps,
+                        width = stateNow.rawWidth,
+                        height = stateNow.rawHeight,
+                        logProfile = settingsNow.logProfile.name,
+                        focalLengthMm = sensorNow?.focalLengthMm ?: 0f,
+                        sensorWidthMm = sensorNow?.sensorWidthMm ?: 0f,
+                        sensorHeightMm = sensorNow?.sensorHeightMm ?: 0f,
+                        focusDiopters = settingsNow.focusDiopters,
+                        exposure = settingsNow.exposure,
+                    )
+
+                    motion.startSession(gcsvFile)
+                    motion.setTimecodeStart(startTc.toString())
+                    val ok = engine.startDngRecording(dngDir, stem)
+                    if (!ok) {
+                        uiMessage.value = "DNG recording start failed"
+                        activeTake = null
+                        return@launch
+                    }
+                } else {
+                    var stem = slate.fileStem()
+                    if (File(clipsDir, "$stem.mp4").exists() || File(clipsDir, "$stem.gcsv").exists()) {
+                        // Defensive: don't clobber an existing take with the same slate.
+                        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                        stem = "${stem}_$timestamp"
+                    }
+                    val videoFile = File(clipsDir, "$stem.mp4")
+                    val gcsvFile = File(clipsDir, "$stem.gcsv")
+                    val jsonFile = File(clipsDir, "$stem.json")
+
+                    activeTake = ActiveTake(
+                        slate = slate,
+                        outputMode = OutputMode.VIDEO,
+                        videoFile = videoFile,
+                        gcsvFile = gcsvFile,
+                        jsonFile = jsonFile,
+                        createdAt = Instant.now().toString(),
+                        timecodeStart = startTc.toString(),
+                        fps = settingsNow.fps,
+                        width = stateNow.rawWidth,
+                        height = stateNow.rawHeight,
+                        logProfile = settingsNow.logProfile.name,
+                        focalLengthMm = sensorNow?.focalLengthMm ?: 0f,
+                        sensorWidthMm = sensorNow?.sensorWidthMm ?: 0f,
+                        sensorHeightMm = sensorNow?.sensorHeightMm ?: 0f,
+                        focusDiopters = settingsNow.focusDiopters,
+                        exposure = settingsNow.exposure,
+                    )
+
+                    motion.startSession(gcsvFile)
+                    motion.setTimecodeStart(startTc.toString())
+                    engine.startRecording(RecordingTarget(videoFile, gcsvFile))
+                }
 
                 launch {
                     var waitedMs = 0L
@@ -506,6 +575,7 @@ class MainViewModel @Inject constructor(
                 put("scene", active.slate.scene)
                 put("take", active.slate.take)
                 put("fileName", active.videoFile.name)
+                put("outputMode", active.outputMode.name)
                 put("timecodeStart", active.timecodeStart)
                 put("createdAt", active.createdAt)
                 put("fps", active.fps)
@@ -514,11 +584,54 @@ class MainViewModel @Inject constructor(
                 put("durationMs", res.durationMs)
                 put("frameCount", res.frameCount)
                 put("imuSampleCount", imuSamples)
+                put("camera", buildCameraJson(active))
             }
             active.jsonFile.writeText(json.toString(2))
         }.onFailure { e ->
             Log.w("MainViewModel", "Failed to write slate sidecar for ${active.videoFile.name}", e)
         }
+    }
+
+    /** Writes `<stem>.json` into the take's DNG folder: same slate metadata, frames instead of frameCount. */
+    private fun writeDngSidecar(active: ActiveTake, framesWritten: Long, imuSamples: Long) {
+        runCatching {
+            val json = JSONObject().apply {
+                put("roll", active.slate.roll)
+                put("scene", active.slate.scene)
+                put("take", active.slate.take)
+                put("fileName", active.videoFile.name)
+                put("outputMode", OutputMode.CINEMA_DNG.name)
+                put("timecodeStart", active.timecodeStart)
+                put("createdAt", active.createdAt)
+                put("fps", active.fps)
+                put("resolution", "${active.width}x${active.height}")
+                put("logProfile", active.logProfile)
+                put("frames", framesWritten)
+                put("imuSampleCount", imuSamples)
+                put("camera", buildCameraJson(active))
+            }
+            active.jsonFile.writeText(json.toString(2))
+        }.onFailure { e ->
+            Log.w("MainViewModel", "Failed to write DNG sidecar for ${active.videoFile.name}", e)
+        }
+    }
+
+    /**
+     * OpenMotionFX `.omfx` camera.json-compatible metadata block, nested into the
+     * per-take sidecar so a take can later be matched up with a move file. Field
+     * names match OpenMotionFX's camera.json exactly (see docs/MOTION_CONTROL.md).
+     */
+    private fun buildCameraJson(active: ActiveTake): JSONObject = JSONObject().apply {
+        put("focalLengthMm", active.focalLengthMm)
+        put(
+            "sensorSizeMm",
+            org.json.JSONArray().put(active.sensorWidthMm).put(active.sensorHeightMm)
+        )
+        val diopters = active.focusDiopters
+        put("focusDistanceM", if (diopters > 0f) (1.0 / diopters) else JSONObject.NULL)
+        put("iso", active.exposure.iso)
+        put("shutterS", active.exposure.effectiveShutterNs(active.fps) / 1_000_000_000.0)
+        put("principalPoint", JSONObject.NULL)
     }
 
     // --- Media browser (CLIPS panel) ----------------------------------------
@@ -569,6 +682,12 @@ class MainViewModel @Inject constructor(
         File(videoFile.parentFile, videoFile.nameWithoutExtension + ".gcsv").delete()
         File(videoFile.parentFile, videoFile.nameWithoutExtension + ".json").delete()
         uiMessage.value = "Deleted ${videoFile.nameWithoutExtension}"
+    }
+
+    /** Deletes a CinemaDNG take's whole folder (all .dng frames + gcsv + json sidecar). */
+    fun deleteDngClip(dir: File) {
+        dir.deleteRecursively()
+        uiMessage.value = "Deleted ${dir.name}"
     }
 
     /** Delegates hardware key events to the gimbal link's HID record trigger. */
@@ -652,28 +771,52 @@ class MainViewModel @Inject constructor(
 
     override fun clipsJson(): JSONObject {
         val dir = clipsDir()
-        val files = dir.listFiles { f -> f.isFile && f.extension == "mp4" }?.toList() ?: emptyList()
-        val sorted = files.sortedByDescending { it.lastModified() }
+        val videoFiles = dir.listFiles { f -> f.isFile && f.extension == "mp4" }?.toList() ?: emptyList()
+        val dngDirs = dir.listFiles { f -> f.isDirectory && f.listFiles { c -> c.extension.equals("dng", true) }?.isNotEmpty() == true }
+            ?.toList() ?: emptyList()
+
+        val videoEntries = videoFiles.map { f ->
+            val gcsv = File(dir, f.nameWithoutExtension + ".gcsv")
+            val sidecar = File(dir, f.nameWithoutExtension + ".json")
+            f.lastModified() to JSONObject().apply {
+                put("name", f.name)
+                put("type", "video")
+                put("sizeBytes", f.length())
+                put("hasGcsv", gcsv.exists())
+                put(
+                    "sidecar",
+                    if (sidecar.exists()) {
+                        runCatching { JSONObject(sidecar.readText()) }.getOrNull() ?: JSONObject.NULL
+                    } else {
+                        JSONObject.NULL
+                    }
+                )
+            }
+        }
+        val dngEntries = dngDirs.map { d ->
+            val frameCount = d.listFiles { f -> f.extension.equals("dng", true) }?.size ?: 0
+            val sizeBytes = d.listFiles()?.sumOf { it.length() } ?: 0L
+            val gcsv = File(d, d.name + ".gcsv")
+            val sidecar = File(d, d.name + ".json")
+            d.lastModified() to JSONObject().apply {
+                put("name", d.name)
+                put("type", "dng")
+                put("frameCount", frameCount)
+                put("sizeBytes", sizeBytes)
+                put("hasGcsv", gcsv.exists())
+                put(
+                    "sidecar",
+                    if (sidecar.exists()) {
+                        runCatching { JSONObject(sidecar.readText()) }.getOrNull() ?: JSONObject.NULL
+                    } else {
+                        JSONObject.NULL
+                    }
+                )
+            }
+        }
+        val sorted = (videoEntries + dngEntries).sortedByDescending { it.first }.map { it.second }
         return JSONObject().apply {
-            put("clips", JSONArray().apply {
-                sorted.forEach { f ->
-                    val gcsv = File(dir, f.nameWithoutExtension + ".gcsv")
-                    val sidecar = File(dir, f.nameWithoutExtension + ".json")
-                    put(JSONObject().apply {
-                        put("name", f.name)
-                        put("sizeBytes", f.length())
-                        put("hasGcsv", gcsv.exists())
-                        put(
-                            "sidecar",
-                            if (sidecar.exists()) {
-                                runCatching { JSONObject(sidecar.readText()) }.getOrNull() ?: JSONObject.NULL
-                            } else {
-                                JSONObject.NULL
-                            }
-                        )
-                    })
-                }
-            })
+            put("clips", JSONArray().apply { sorted.forEach { put(it) } })
         }
     }
 

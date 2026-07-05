@@ -4,8 +4,10 @@ import android.content.Context
 import com.cinemacamera.domain.CaptureSettings
 import com.cinemacamera.domain.ExposureSettings
 import com.cinemacamera.domain.LogProfile
+import com.cinemacamera.domain.OutputMode
 import com.cinemacamera.domain.ProcessingToggles
 import com.cinemacamera.domain.SlateInfo
+import com.cinemacamera.domain.VideoCodec
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -92,6 +94,8 @@ class SettingsStore @Inject constructor(
         put("logProfile", s.logProfile.name)
         put("encodeFullRes", s.encodeFullRes)
         put("bitrateMbps", s.bitrateMbps)
+        put("codec", s.codec.name)
+        put("outputMode", s.outputMode.name)
         put("acesIdt", s.acesIdt)
         put("previewLutName", s.previewLutName ?: JSONObject.NULL)
         put("audioEnabled", s.audioEnabled)
@@ -137,6 +141,9 @@ class SettingsStore @Inject constructor(
                 .getOrDefault(defaults.logProfile),
             encodeFullRes = o.optBoolean("encodeFullRes", defaults.encodeFullRes),
             bitrateMbps = o.optInt("bitrateMbps", defaults.bitrateMbps),
+            codec = runCatching { VideoCodec.valueOf(o.optString("codec")) }.getOrDefault(defaults.codec),
+            outputMode = runCatching { OutputMode.valueOf(o.optString("outputMode")) }
+                .getOrDefault(defaults.outputMode),
             acesIdt = o.optBoolean("acesIdt", defaults.acesIdt),
             previewLutName = if (o.isNull("previewLutName")) null else o.optString("previewLutName").ifBlank { null },
             audioEnabled = o.optBoolean("audioEnabled", defaults.audioEnabled),

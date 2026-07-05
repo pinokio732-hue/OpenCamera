@@ -101,11 +101,13 @@ object NativePipeline {
     external fun getWaveform(out: ByteArray): Long
 
     /**
-     * Start HEVC encode of the live stream. When [audioEnabled] is true, a
-     * synced AAC-LC audio track is captured and muxed alongside the video
-     * (muxer start is deferred until both tracks are known); if the audio
-     * device fails to open, the native side silently falls back to
-     * video-only and [getAudioLevels] stays at zero.
+     * Start encode of the live stream using [codecMime] (e.g. "video/hevc" or
+     * "video/avc"; falls back to HEVC natively if the requested codec is
+     * unavailable on-device). When [audioEnabled] is true, a synced AAC-LC
+     * audio track is captured and muxed alongside the video (muxer start is
+     * deferred until both tracks are known); if the audio device fails to
+     * open, the native side silently falls back to video-only and
+     * [getAudioLevels] stays at zero.
      */
     external fun startEncoder(
         path: String,
@@ -114,6 +116,7 @@ object NativePipeline {
         fps: Int,
         bitrateBps: Int,
         audioEnabled: Boolean,
+        codecMime: String,
     ): Boolean
 
     /** Stop encode, finalize the MP4. Returns frames written. */
@@ -124,5 +127,36 @@ object NativePipeline {
 
     external fun framesEncoded(): Long
     external fun framesDropped(): Long
+
+    /**
+     * Start CinemaDNG image-sequence recording: one uncompressed DNG per RAW
+     * frame written into [dir] as `<stem>_NNNNNN.dng`, off the render thread
+     * (a pooled writer pool + a few writer threads own the file I/O).
+     * [colorMatrix1] is the raw sensor XYZ->camera transform (9 floats,
+     * row-major — DNG's ColorMatrix1, not the display IDT), [illuminant1] is
+     * the matching ANDROID_SENSOR_REFERENCE_ILLUMINANT1 value, and [neutral]
+     * is AsShotNeutral (R, G, B), green-normalized. Fails if already running
+     * a DNG sequence or the native pipeline hasn't been [init]ed.
+     */
+    external fun startDngSequence(
+        dir: String,
+        stem: String,
+        width: Int,
+        height: Int,
+        cfaPattern: Int,
+        blackLevel: Int,
+        whiteLevel: Int,
+        colorMatrix1: FloatArray,
+        illuminant1: Int,
+        neutral: FloatArray,
+        cameraModel: String,
+    ): Boolean
+
+    /** Stop the DNG sequence, draining any still-queued frames. Returns frames written. */
+    external fun stopDngSequence(): Long
+
+    external fun dngFramesWritten(): Long
+    external fun dngFramesDropped(): Long
+
     external fun release()
 }

@@ -16,6 +16,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.TonemapCurve
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -39,6 +40,7 @@ import com.cinemacamera.domain.SensorInfo
 import com.cinemacamera.domain.StreamStats
 import com.cinemacamera.domain.WaveformData
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -100,6 +102,7 @@ class Camera2Engine @Inject constructor(
 
     private val framesCaptured = AtomicLong(0)
     @Volatile private var recording = false
+    @Volatile private var dngActive = false
     @Volatile private var firstRecordedTsNs = 0L
     @Volatile private var lastTsNs = 0L
     private var recordingTarget: RecordingTarget? = null
@@ -253,6 +256,8 @@ class Camera2Engine @Inject constructor(
         val isoRange = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val expRange = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        val focalLengths = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        val physicalSize = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
         return SensorInfo(
             id = id,
             hidden = hidden,
@@ -270,6 +275,9 @@ class Camera2Engine @Inject constructor(
             blackLevel = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
                 ?.let { p -> (0..3).map { p.getOffsetForIndex(it % 2, it / 2) }.average().toInt() }
                 ?: 64,
+            focalLengthMm = focalLengths?.firstOrNull() ?: 0f,
+            sensorWidthMm = physicalSize?.width ?: 0f,
+            sensorHeightMm = physicalSize?.height ?: 0f,
         )
     }
 
@@ -795,15 +803,20 @@ class Camera2Engine @Inject constructor(
                 val count = framesCaptured.get()
                 val fps = (count - lastCount) * 1e9f / (now - lastAt)
                 lastCount = count; lastAt = now
+                // While a DNG sequence is recording, the interesting drop/written
+                // counters come from the DNG writer pool, not the video encoder.
+                val dropped = if (!nativeReady) 0L
+                    else if (dngActive) NativePipeline.dngFramesDropped() else NativePipeline.framesDropped()
+                val encoded = if (!nativeReady) 0L
+                    else if (dngActive) NativePipeline.dngFramesWritten() else NativePipeline.framesEncoded()
                 if (count % 4 == 0L || recording) {
-                    Log.i(TAG, "stats fps=%.1f cap=%d drop=%d enc=%d".format(
-                        fps, count, NativePipeline.framesDropped(), NativePipeline.framesEncoded()))
+                    Log.i(TAG, "stats fps=%.1f cap=%d drop=%d enc=%d".format(fps, count, dropped, encoded))
                 }
                 _stats.value = StreamStats(
                     fps = fps,
                     framesCaptured = count,
-                    framesDropped = if (nativeReady) NativePipeline.framesDropped() else 0,
-                    framesEncoded = if (nativeReady) NativePipeline.framesEncoded() else 0,
+                    framesDropped = dropped,
+                    framesEncoded = encoded,
                     lastSensorTimestampNs = lastTsNs,
                 )
             }
@@ -828,7 +841,7 @@ class Camera2Engine @Inject constructor(
         var ok = withContext(Dispatchers.IO) {
             NativePipeline.startEncoder(
                 target.videoFile.absolutePath, ow, oh, cfg.fps, cfg.bitrateMbps * 1_000_000,
-                cfg.audioEnabled,
+                cfg.audioEnabled, cfg.codec.mime,
             )
         }
         if (!ok && cfg.encodeFullRes) {
@@ -838,7 +851,7 @@ class Camera2Engine @Inject constructor(
             ok = withContext(Dispatchers.IO) {
                 NativePipeline.startEncoder(
                     target.videoFile.absolutePath, ow, oh, cfg.fps, cfg.bitrateMbps * 1_000_000,
-                    cfg.audioEnabled,
+                    cfg.audioEnabled, cfg.codec.mime,
                 )
             }
             if (ok) _state.value = _state.value.copy(message = "Full-res encode unsupported; using ${ow}x$oh")
@@ -890,6 +903,63 @@ class Camera2Engine @Inject constructor(
 
     override fun firstRecordedFrameTimestampNs(): Long = firstRecordedTsNs
 
+    /**
+     * Start a CinemaDNG image sequence: one uncompressed DNG per RAW frame
+     * written into [dir] as `<stem>_NNNNNN.dng`. Mirrors [startRecording]'s
+     * contract (must be STREAMING, sets [recording] so the ImageReader
+     * callback anchors [firstRecordedTsNs] the same way for IMU sync) but
+     * skips the video encoder entirely.
+     */
+    override fun startDngRecording(dir: File, stem: String): Boolean {
+        check(_state.value.phase == EnginePhase.STREAMING) { "not streaming" }
+        check(nativeReady) { "native pipeline not ready" }
+        val sensor = activeSensor ?: return false
+        val (colorMatrix1, illuminant1) = computeDngColorMatrix1()
+        val gain = lastWbGain
+        val neutral = floatArrayOf(
+            if (gain[0] != 0f) 1f / gain[0] else 1f,
+            if (gain[1] != 0f) 1f / gain[1] else 1f,
+            if (gain[2] != 0f) 1f / gain[2] else 1f,
+        )
+        val model = "${Build.MODEL} OpenLumen"
+        firstRecordedTsNs = 0L
+        val ok = NativePipeline.startDngSequence(
+            dir.absolutePath, stem, rawSize.width, rawSize.height, sensor.cfaPattern,
+            sensor.blackLevel, sensor.whiteLevel, colorMatrix1, illuminant1, neutral, model,
+        )
+        if (ok) {
+            dngActive = true
+            recording = true
+            _state.value = _state.value.copy(phase = EnginePhase.RECORDING)
+        }
+        return ok
+    }
+
+    /** Stop the DNG sequence (draining any still-queued frames). Returns frames written. */
+    override suspend fun stopDngRecording(): Long {
+        if (!dngActive) return 0
+        recording = false
+        dngActive = false
+        val frames = withContext(Dispatchers.IO) { NativePipeline.stopDngSequence() }
+        _state.value = _state.value.copy(phase = EnginePhase.STREAMING)
+        return frames
+    }
+
+    /**
+     * DNG's ColorMatrix1: the sensor's raw XYZ->camera transform (not the
+     * display/ACES IDT [computeIdtMatrix] builds), plus the illuminant it was
+     * characterized under. Identity + D65 if the sensor doesn't publish one.
+     */
+    private fun computeDngColorMatrix1(): Pair<FloatArray, Int> {
+        val ch = characteristics
+        val transform = ch?.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+        if (ch == null || transform == null) {
+            return ColorMatrices.IDENTITY to 21 // 21 = SENSOR_REFERENCE_ILLUMINANT1_D65
+        }
+        val illuminant = ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt() ?: 21
+        return colorTransformToRowMajor(transform) to illuminant
+    }
+
     private suspend fun stopStreamInternal() {
         cancelRamps()
         stopSequence()
@@ -916,7 +986,7 @@ class Camera2Engine @Inject constructor(
 
     override fun close() {
         scope.launch {
-            if (recording) stopRecording()
+            if (dngActive) stopDngRecording() else if (recording) stopRecording()
             stopStream()
             if (nativeReady) NativePipeline.release()
             camThread.quitSafely()

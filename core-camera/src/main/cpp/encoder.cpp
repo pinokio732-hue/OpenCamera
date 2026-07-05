@@ -14,7 +14,7 @@ constexpr int32_t kColorFormatSurface = 0x7F000789;  // COLOR_FormatSurface
 }  // namespace
 
 bool VideoEncoder::start(const char* path, int width, int height, int fps, int bitrateBps,
-                          bool audioEnabled) {
+                          bool audioEnabled, const char* mime) {
     audioEnabled_ = audioEnabled;
     muxerStarted_ = false;
     videoTrackAdded_ = false;
@@ -23,14 +23,19 @@ bool VideoEncoder::start(const char* path, int width, int height, int fps, int b
     audioTrack_ = -1;
     pendingSamples_.clear();
 
-    codec_ = AMediaCodec_createEncoderByType("video/hevc");
+    codec_ = AMediaCodec_createEncoderByType(mime);
     if (!codec_) {
-        LOGE("Encoder: no video/hevc encoder");
-        return false;
+        LOGW("Encoder: no %s encoder, falling back to video/hevc", mime);
+        mime = "video/hevc";
+        codec_ = AMediaCodec_createEncoderByType(mime);
+        if (!codec_) {
+            LOGE("Encoder: no video/hevc encoder");
+            return false;
+        }
     }
 
     AMediaFormat* fmt = AMediaFormat_new();
-    AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/hevc");
+    AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, width);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, height);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, kColorFormatSurface);
@@ -69,7 +74,7 @@ bool VideoEncoder::start(const char* path, int width, int height, int fps, int b
         return false;
     }
     framesWritten_ = 0;
-    LOGI("Encoder: HEVC %dx%d @%dfps %.0f Mbps -> %s", width, height, fps,
+    LOGI("Encoder: %s %dx%d @%dfps %.0f Mbps -> %s", mime, width, height, fps,
          bitrateBps / 1e6, path);
     return true;
 }
