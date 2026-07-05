@@ -24,10 +24,12 @@ import com.cinemacamera.domain.GimbalLink
 import com.cinemacamera.domain.MotionCapture
 import com.cinemacamera.domain.Preset
 import com.cinemacamera.domain.ProbeReport
+import com.cinemacamera.domain.RecordingResult
 import com.cinemacamera.domain.RecordingTarget
 import com.cinemacamera.domain.ScopeConfig
 import com.cinemacamera.domain.Sequence
 import com.cinemacamera.domain.SequenceTransport
+import com.cinemacamera.domain.SlateInfo
 import com.cinemacamera.domain.Timecode
 import com.cinemacamera.domain.TimecodeSource
 import com.cinemacamera.domain.WaveformData
@@ -35,6 +37,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.Instant
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
@@ -49,6 +52,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * Ramp/builder params from [com.cinemacamera.app.ui.ProMovesPanel], hoisted here so
@@ -125,9 +129,28 @@ class MainViewModel @Inject constructor(
     /** Timecode captured at the start of the current/last take, null when never recorded. */
     val recordingStartTimecode = MutableStateFlow<Timecode?>(null)
 
+    /** Roll/Scene/Take slate, restored from [settingsStore] on startup and persisted on every edit. */
+    val slateInfo = MutableStateFlow(settingsStore.loadSlate() ?: SlateInfo())
+
     private var permissionsGranted = false
     private var streamStarted = false
     private var waveformJob: Job? = null
+
+    /** Context captured at record-start, consumed at record-stop to write the JSON sidecar. */
+    private data class ActiveTake(
+        val slate: SlateInfo,
+        val videoFile: File,
+        val gcsvFile: File,
+        val jsonFile: File,
+        val createdAt: String,
+        val timecodeStart: String,
+        val fps: Int,
+        val width: Int,
+        val height: Int,
+        val logProfile: String,
+    )
+
+    private var activeTake: ActiveTake? = null
 
     init {
         viewModelScope.launch {
@@ -220,6 +243,13 @@ class MainViewModel @Inject constructor(
     private suspend fun applyAndPersist(new: CaptureSettings) {
         engine.applySettings(new)
         withContext(Dispatchers.IO) { settingsStore.save(engine.settings.value) }
+    }
+
+    /** Edits Roll/Scene/Take and persists immediately (mirrors [applyAndPersist]). */
+    fun updateSlate(transform: (SlateInfo) -> SlateInfo) {
+        val next = transform(slateInfo.value)
+        slateInfo.value = next
+        settingsStore.saveSlate(next)
     }
 
     fun updateScopes(transform: (ScopeConfig) -> ScopeConfig) {
@@ -385,17 +415,48 @@ class MainViewModel @Inject constructor(
                 val warn = if (imuSamples == 0L && res.frameCount > 0) " — WARNING: no IMU sync data" else ""
                 val tc = recordingStartTimecode.value?.let { " · TC $it" } ?: ""
                 uiMessage.value = "$take: ${res.frameCount} frames, $imuSamples IMU samples$warn$tc"
+
+                // Write the slate sidecar and auto-increment the take number, but
+                // only for a take we actually started ourselves (defensive: engine
+                // could in theory report a stop we didn't initiate).
+                activeTake?.let { active ->
+                    withContext(Dispatchers.IO) { writeSlateSidecar(active, res, imuSamples) }
+                    updateSlate { it.copy(take = it.take + 1) }
+                }
+                activeTake = null
             }
         } else {
             viewModelScope.launch {
                 val clipsDir = clipsDir()
                 clipsDir.mkdirs()
-                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val videoFile = File(clipsDir, "TAKE_$timestamp.mp4")
-                val gcsvFile = File(clipsDir, "TAKE_$timestamp.gcsv")
+                val slate = slateInfo.value
+                var stem = slate.fileStem()
+                if (File(clipsDir, "$stem.mp4").exists() || File(clipsDir, "$stem.gcsv").exists()) {
+                    // Defensive: don't clobber an existing take with the same slate.
+                    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    stem = "${stem}_$timestamp"
+                }
+                val videoFile = File(clipsDir, "$stem.mp4")
+                val gcsvFile = File(clipsDir, "$stem.gcsv")
+                val jsonFile = File(clipsDir, "$stem.json")
 
                 val startTc = timecodeSource.currentTimecode(engine.settings.value.fps)
                 recordingStartTimecode.value = startTc
+
+                val settingsNow = engine.settings.value
+                val stateNow = engine.state.value
+                activeTake = ActiveTake(
+                    slate = slate,
+                    videoFile = videoFile,
+                    gcsvFile = gcsvFile,
+                    jsonFile = jsonFile,
+                    createdAt = Instant.now().toString(),
+                    timecodeStart = startTc.toString(),
+                    fps = settingsNow.fps,
+                    width = stateNow.rawWidth,
+                    height = stateNow.rawHeight,
+                    logProfile = settingsNow.logProfile.name,
+                )
 
                 motion.startSession(gcsvFile)
                 motion.setTimecodeStart(startTc.toString())
@@ -414,6 +475,29 @@ class MainViewModel @Inject constructor(
                     }
                 }
             }
+        }
+    }
+
+    /** Writes `<stem>.json` next to the clip: slate + basic clip info captured at record-stop. */
+    private fun writeSlateSidecar(active: ActiveTake, res: RecordingResult, imuSamples: Long) {
+        runCatching {
+            val json = JSONObject().apply {
+                put("roll", active.slate.roll)
+                put("scene", active.slate.scene)
+                put("take", active.slate.take)
+                put("fileName", active.videoFile.name)
+                put("timecodeStart", active.timecodeStart)
+                put("createdAt", active.createdAt)
+                put("fps", active.fps)
+                put("resolution", "${active.width}x${active.height}")
+                put("logProfile", active.logProfile)
+                put("durationMs", res.durationMs)
+                put("frameCount", res.frameCount)
+                put("imuSampleCount", imuSamples)
+            }
+            active.jsonFile.writeText(json.toString(2))
+        }.onFailure { e ->
+            Log.w("MainViewModel", "Failed to write slate sidecar for ${active.videoFile.name}", e)
         }
     }
 
@@ -459,10 +543,11 @@ class MainViewModel @Inject constructor(
         result.isSuccess
     }
 
-    /** Deletes a take's mp4 + gcsv (if present) and refreshes the clips listing. */
+    /** Deletes a take's mp4 + gcsv + json sidecar (if present) and refreshes the clips listing. */
     fun deleteClip(videoFile: File) {
         videoFile.delete()
         File(videoFile.parentFile, videoFile.nameWithoutExtension + ".gcsv").delete()
+        File(videoFile.parentFile, videoFile.nameWithoutExtension + ".json").delete()
         uiMessage.value = "Deleted ${videoFile.nameWithoutExtension}"
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +43,40 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
 
     SidePanel(title = "LENS", onClose = onClose) {
         val selectedSensor: SensorInfo? = sensors.find { it.id == settings.sensorId } ?: sensors.firstOrNull()
+
+        // --- SLATE --------------------------------------------------
+        val slate by viewModel.slateInfo.collectAsState()
+        SectionLabel("SLATE")
+        Row(modifier = Modifier.fillMaxWidth()) {
+            LabeledTextField(
+                label = "ROLL",
+                value = slate.roll,
+                onValueChange = { v -> viewModel.updateSlate { it.copy(roll = v) } },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LabeledTextField(
+                label = "SCENE",
+                value = slate.scene,
+                onValueChange = { v -> viewModel.updateSlate { it.copy(scene = v) } },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LabeledTextField(
+                label = "TAKE",
+                value = slate.take.toString(),
+                onValueChange = { v ->
+                    val n = v.toIntOrNull()
+                    if (v.isEmpty() || n != null) {
+                        viewModel.updateSlate { it.copy(take = n ?: 1) }
+                    }
+                },
+                numeric = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        OverlayText("next file: ${slate.fileStem()}.mp4", color = Color(0xFF757575))
 
         // --- SENSOR --------------------------------------------------
         SectionLabel("SENSOR")

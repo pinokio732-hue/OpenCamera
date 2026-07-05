@@ -101,3 +101,23 @@ data class ScopeConfig(
 class WaveformData(val cols: Int, val rows: Int, val bins: ByteArray, val seq: Long)
 
 data class Preset(val name: String, val settings: CaptureSettings)
+
+/**
+ * Slate metadata for the current/next take: standard film slate fields
+ * (Roll/Scene/Take), used to name output files and stamp the JSON sidecar.
+ * Kept separate from [CaptureSettings] — this is per-shot metadata, not a
+ * look/capture setting.
+ */
+data class SlateInfo(
+    val roll: String = "A001",
+    val scene: String = "1",
+    val take: Int = 1,
+) {
+    /** Filesystem-safe `${roll}_S${scene}_T${take}` stem, e.g. "A001_S1_T001". */
+    fun fileStem(): String {
+        val safeRoll = roll.replace(Regex("[^A-Za-z0-9-]"), "").ifEmpty { "A001" }
+        val safeScene = scene.replace(Regex("[^A-Za-z0-9-]"), "").ifEmpty { "1" }
+        val safeTake = take.coerceAtLeast(1)
+        return "${safeRoll}_S${safeScene}_T${"%03d".format(safeTake)}"
+    }
+}

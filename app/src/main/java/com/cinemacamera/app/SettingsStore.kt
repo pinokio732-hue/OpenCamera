@@ -5,6 +5,7 @@ import com.cinemacamera.domain.CaptureSettings
 import com.cinemacamera.domain.ExposureSettings
 import com.cinemacamera.domain.LogProfile
 import com.cinemacamera.domain.ProcessingToggles
+import com.cinemacamera.domain.SlateInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -24,14 +25,45 @@ class SettingsStore @Inject constructor(
 ) {
     private val file = File(context.filesDir, "settings.json")
 
+    /** Both [CaptureSettings] and [SlateInfo] share this one file; each save
+     * merges its own keys on top of whatever is already there so neither
+     * overwrites the other's fields. */
+    private fun readRawJson(): JSONObject =
+        if (file.exists()) runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject()) else JSONObject()
+
     fun save(settings: CaptureSettings) {
-        file.writeText(write(settings).toString(2))
+        val merged = readRawJson()
+        val s = write(settings)
+        s.keys().forEach { key -> merged.put(key, s.get(key)) }
+        file.writeText(merged.toString(2))
     }
 
     /** Returns null if no settings were ever saved, or the file fails to parse. */
     fun load(): CaptureSettings? {
         if (!file.exists()) return null
         return runCatching { read(JSONObject(file.readText())) }.getOrNull()
+    }
+
+    fun saveSlate(slate: SlateInfo) {
+        val merged = readRawJson()
+        merged.put("slateRoll", slate.roll)
+        merged.put("slateScene", slate.scene)
+        merged.put("slateTake", slate.take)
+        file.writeText(merged.toString(2))
+    }
+
+    /** Returns null if no slate was ever saved, or the file fails to parse. */
+    fun loadSlate(): SlateInfo? {
+        if (!file.exists()) return null
+        val defaults = SlateInfo()
+        return runCatching {
+            val o = JSONObject(file.readText())
+            SlateInfo(
+                roll = o.optString("slateRoll", defaults.roll).ifBlank { defaults.roll },
+                scene = o.optString("slateScene", defaults.scene).ifBlank { defaults.scene },
+                take = o.optInt("slateTake", defaults.take),
+            )
+        }.getOrNull()
     }
 
     private fun write(s: CaptureSettings): JSONObject = JSONObject().apply {
