@@ -29,13 +29,15 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 - Trigger modes: manual, on-record-start (armed), remote.
 - MOVE panel gains "arm sequence on record" and sequence save/load.
 
-## Correctness pass (user-reported trust-breakers, 2026-07-05) 🔨
+## Correctness pass (user-reported trust-breakers, 2026-07-05) ✅
 - ✅ Green cast: no white balance existed (null CaptureCallback, no shader WB step).
   Fixed with `uWbGain` from `COLOR_CORRECTION_GAINS` applied before the IDT matrix.
 - ✅ Persistent settings: `SettingsStore` JSON in filesDir, loaded on startup.
-- ⬜ Dead processing toggles: NR/edge/aberration/distortion are ISP-YUV keys that
-  can't affect the self-debayered RAW recording. Plan: real shader-side lens-shading
-  (HAL map), hot-pixel, sharpen, denoise; relabel/remove the ISP-only ones.
+- ✅ Dead processing toggles: made real in the debayer shader (preview + encoder) —
+  lens shading (HAL `STATISTICS_LENS_SHADING_CORRECTION_MAP` → RGB gain texture),
+  hot-pixel (same-color neighbor clamp), Sharpen (was "edge", unsharp), Denoise
+  (was "noise reduction", spatial avg). Aberration/distortion removed from UI
+  (ISP-only, can't touch RAW; fields kept for preset compat). Verified on-device.
 
 ## Step 3 — Refinement pass ✅
 - MOVE panel params survive panel close (hoist out of local remember state).
@@ -53,11 +55,8 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
   (Tentacle-style) as pluggable drivers later. TC stamped into gcsv header + MP4 metadata +
   slate overlay.
 
-## Step 5 — V7: Open gate & anamorphic ⬜
-- Already recording full 4:3 sensor; add aspect-ratio framing guides presets (16:9, 2.39, 9:16)
-  and crop metadata.
-- Anamorphic de-squeeze (1.33×/1.55×/custom) as preview-shader horizontal scale + pixel-aspect
-  metadata note in sidecar.
+## Step 5 — V7: Open gate & anamorphic — SKIPPED (user request 2026-07-05)
+- Deprioritized; framing guides + anamorphic de-squeeze deferred. Not blocking V9/V10.
 
 ## ~~V8: Subject tracking & auto-framing~~ — CUT (2026-07-04)
 Cut with the gimbal scope; tracking without motorized framing wasn't worth the complexity.
