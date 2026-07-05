@@ -58,6 +58,11 @@ PendingLut g_pendingLut;
 bool g_lutChange = false;
 bool g_lutClear = false;
 
+struct PendingShading { std::vector<float> data; int cols = 0, rows = 0; };
+PendingShading g_pendingShading;
+bool g_shadingChange = false;
+bool g_shadingClear = false;
+
 std::mutex g_lookM;
 LookParams g_look;
 std::atomic<bool> g_wfEnabled{false};
@@ -178,6 +183,20 @@ void processCommands() {
         g_lutClear = false;
         l.unlock();
         g_gl.clearLut();
+        l.lock();
+    }
+    if (g_shadingChange) {
+        PendingShading sh = std::move(g_pendingShading);
+        g_pendingShading = PendingShading{};
+        g_shadingChange = false;
+        l.unlock();
+        g_gl.uploadShadingMap(sh.data.data(), sh.cols, sh.rows);
+        l.lock();
+    }
+    if (g_shadingClear) {
+        g_shadingClear = false;
+        l.unlock();
+        g_gl.clearShadingMap();
         l.lock();
     }
 }
@@ -335,6 +354,41 @@ Java_com_cinemacamera_camera_NativePipeline_clearLut(JNIEnv*, jobject) {
     g_pendingLut.data.clear();
     g_lutChange = false;
     g_lutClear = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_setProcessing(JNIEnv*, jobject, jint hotPixel,
+                                                          jfloat sharpen, jfloat denoise,
+                                                          jboolean lensShading) {
+    std::lock_guard<std::mutex> l(g_lookM);
+    g_look.hotPixel = hotPixel;
+    g_look.sharpen = sharpen;
+    g_look.denoise = denoise;
+    g_look.lensShadingOn = lensShading ? 1 : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_setShadingMap(JNIEnv* env, jobject, jfloatArray data,
+                                                          jint cols, jint rows) {
+    jsize len = env->GetArrayLength(data);
+    jfloat* buf = env->GetFloatArrayElements(data, nullptr);
+    {
+        std::lock_guard<std::mutex> l(g_cmdM);
+        g_pendingShading.data.assign(buf, buf + len);
+        g_pendingShading.cols = cols;
+        g_pendingShading.rows = rows;
+        g_shadingChange = true;
+        g_shadingClear = false;
+    }
+    env->ReleaseFloatArrayElements(data, buf, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
+Java_com_cinemacamera_camera_NativePipeline_clearShadingMap(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> l(g_cmdM);
+    g_pendingShading.data.clear();
+    g_shadingChange = false;
+    g_shadingClear = true;
 }
 
 JNIEXPORT jlong JNICALL

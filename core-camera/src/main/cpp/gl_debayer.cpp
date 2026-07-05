@@ -41,12 +41,32 @@ uniform mat3 uColorMat;    // IDT: linear camera RGB -> working RGB, identity = 
 uniform sampler3D uLut;
 uniform int uLutEnabled;
 uniform float uLutSize;
+uniform int uHotPixel;
+uniform float uSharpen;
+uniform float uDenoise;
+uniform int uShading;
+uniform sampler2D uShadingMap;
 in vec2 vUv;
 out vec4 oColor;
 
-float fetchPx(ivec2 p) {
+float fetchRaw(ivec2 p) {
     p = clamp(p, ivec2(0), ivec2(uRawSize) - 1);
-    return (float(texelFetch(uRaw, p, 0).r) - uBlack) * uInvRange;
+    return float(texelFetch(uRaw, p, 0).r);
+}
+float fetchPx(ivec2 p) {
+    float v = fetchRaw(p);
+    if (uHotPixel == 1) {
+        // Same-color Bayer neighbors are 2 px away. Clamp true outliers
+        // (hot/dead photosites) to the neighborhood range; leaves normal detail.
+        float n0 = fetchRaw(p + ivec2(2, 0));
+        float n1 = fetchRaw(p - ivec2(2, 0));
+        float n2 = fetchRaw(p + ivec2(0, 2));
+        float n3 = fetchRaw(p - ivec2(0, 2));
+        float mx = max(max(n0, n1), max(n2, n3));
+        float mn = min(min(n0, n1), min(n2, n3));
+        v = clamp(v, mn, mx);
+    }
+    return (v - uBlack) * uInvRange;
 }
 
 vec3 decodeCell(ivec2 cell) {
@@ -99,6 +119,18 @@ vec3 falseColorMap(float e) {
 void main() {
     ivec2 cell = ivec2(vUv * uRawSize) & ivec2(~1);
     vec3 rgb = decodeCell(cell);
+    if (uDenoise > 0.0 || uSharpen > 0.0) {
+        vec3 na = decodeCell(cell + ivec2(2, 0));
+        vec3 nb = decodeCell(cell - ivec2(2, 0));
+        vec3 nc = decodeCell(cell + ivec2(0, 2));
+        vec3 nd = decodeCell(cell - ivec2(0, 2));
+        vec3 blur = (na + nb + nc + nd) * 0.25;
+        if (uDenoise > 0.0) rgb = mix(rgb, blur, clamp(uDenoise, 0.0, 1.0));
+        if (uSharpen > 0.0) rgb = clamp(rgb + uSharpen * (rgb - blur), 0.0, 1.0);
+    }
+    if (uShading == 1) {
+        rgb = clamp(rgb * texture(uShadingMap, vUv).rgb, 0.0, 1.0);
+    }
     rgb *= uWbGain;
     rgb = uColorMat * rgb;
     vec3 enc = applyLog(rgb);
@@ -197,6 +229,7 @@ bool GlDebayer::initContext() {
     glUseProgram(program_);
     glUniform1i(glGetUniformLocation(program_, "uRaw"), 0);
     glUniform1i(glGetUniformLocation(program_, "uLut"), 1);
+    glUniform1i(glGetUniformLocation(program_, "uShadingMap"), 2);
     uLog_ = glGetUniformLocation(program_, "uLog");
     uFalse_ = glGetUniformLocation(program_, "uFalseColor");
     uZebra_ = glGetUniformLocation(program_, "uZebra");
@@ -206,6 +239,10 @@ bool GlDebayer::initContext() {
     uRange_ = glGetUniformLocation(program_, "uRange");
     uColorMat_ = glGetUniformLocation(program_, "uColorMat");
     uWbGain_ = glGetUniformLocation(program_, "uWbGain");
+    uHotPixel_ = glGetUniformLocation(program_, "uHotPixel");
+    uSharpen_  = glGetUniformLocation(program_, "uSharpen");
+    uDenoise_  = glGetUniformLocation(program_, "uDenoise");
+    uShading_  = glGetUniformLocation(program_, "uShading");
     uLutEnabled_ = glGetUniformLocation(program_, "uLutEnabled");
     uLutSize_ = glGetUniformLocation(program_, "uLutSize");
     glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
@@ -300,6 +337,15 @@ void GlDebayer::applyUniforms(const LookParams& look, bool scopes, bool allowLut
             colMajor[c * 3 + r] = look.colorMat[r * 3 + c];
     glUniformMatrix3fv(uColorMat_, 1, GL_FALSE, colMajor);
     glUniform3fv(uWbGain_, 1, look.wbGain);
+    glUniform1i(uHotPixel_, look.hotPixel);
+    glUniform1f(uSharpen_, look.sharpen);
+    glUniform1f(uDenoise_, look.denoise);
+    const bool shadingOn = look.lensShadingOn && shadingCols_ > 0 && shadingRows_ > 0;
+    glUniform1i(uShading_, shadingOn ? 1 : 0);
+    if (shadingOn) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, shadingTex_);
+    }
     const bool lutOn = allowLut && lutSize_ > 0;
     glUniform1i(uLutEnabled_, lutOn ? 1 : 0);
     if (lutOn) {
@@ -390,9 +436,34 @@ void GlDebayer::clearLut() {
     lutSize_ = 0;
 }
 
+bool GlDebayer::uploadShadingMap(const float* rgb, int cols, int rows) {
+    if (cols <= 0 || rows <= 0 || !rgb) { clearShadingMap(); return false; }
+    if (shadingTex_) { glDeleteTextures(1, &shadingTex_); shadingTex_ = 0; }
+    glGenTextures(1, &shadingTex_);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, shadingTex_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, cols, rows, 0, GL_RGB, GL_FLOAT, rgb);
+    bool ok = glGetError() == GL_NO_ERROR;
+    shadingCols_ = ok ? cols : 0;
+    shadingRows_ = ok ? rows : 0;
+    LOGI("GlDebayer: shading map %dx%d ok=%d", cols, rows, ok);
+    return ok;
+}
+
+void GlDebayer::clearShadingMap() {
+    if (shadingTex_) { glDeleteTextures(1, &shadingTex_); shadingTex_ = 0; }
+    shadingCols_ = shadingRows_ = 0;
+}
+
 void GlDebayer::destroyContext() {
     if (lutTex_) { glDeleteTextures(1, &lutTex_); lutTex_ = 0; }
     lutSize_ = 0;
+    if (shadingTex_) { glDeleteTextures(1, &shadingTex_); shadingTex_ = 0; }
+    shadingCols_ = shadingRows_ = 0;
     if (display_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (previewSurface_ != EGL_NO_SURFACE) eglDestroySurface(display_, previewSurface_);

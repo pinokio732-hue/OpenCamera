@@ -204,10 +204,10 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
         // --- PROCESSING --------------------------------------------------------
         SectionLabel("PROCESSING (Process Zero default)")
         val p = settings.processing
-        SwitchRow("Noise reduction", p.noiseReduction) { v ->
+        SwitchRow("Denoise", p.noiseReduction) { v ->
             viewModel.updateSettings { it.copy(processing = it.processing.copy(noiseReduction = v)) }
         }
-        SwitchRow("Edge enhancement", p.edgeEnhancement) { v ->
+        SwitchRow("Sharpen", p.edgeEnhancement) { v ->
             viewModel.updateSettings { it.copy(processing = it.processing.copy(edgeEnhancement = v)) }
         }
         SwitchRow("Lens shading", p.lensShading) { v ->
@@ -216,12 +216,7 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
         SwitchRow("Hot pixel", p.hotPixel) { v ->
             viewModel.updateSettings { it.copy(processing = it.processing.copy(hotPixel = v)) }
         }
-        SwitchRow("Aberration corr.", p.aberrationCorrection) { v ->
-            viewModel.updateSettings { it.copy(processing = it.processing.copy(aberrationCorrection = v)) }
-        }
-        SwitchRow("Distortion corr.", p.distortionCorrection) { v ->
-            viewModel.updateSettings { it.copy(processing = it.processing.copy(distortionCorrection = v)) }
-        }
+        // Aberration/distortion correction are ISP-only and cannot affect the self-debayered RAW pipeline; removed.
         SwitchRow("Identity tonemap", p.forceIdentityTonemap) { v ->
             viewModel.updateSettings { it.copy(processing = it.processing.copy(forceIdentityTonemap = v)) }
         }

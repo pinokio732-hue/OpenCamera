@@ -120,6 +120,8 @@ class Camera2Engine @Inject constructor(
     // AWB gains read from CaptureResult, throttled before hitting the JNI/GL setter.
     @Volatile private var lastWbGain: FloatArray = floatArrayOf(1f, 1f, 1f)
     @Volatile private var lastWbPushNs: Long = 0L
+    @Volatile private var lastShadingPushNs: Long = 0L
+    @Volatile private var shadingUploaded: Boolean = false
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(
             session: CameraCaptureSession,
@@ -150,6 +152,7 @@ class Camera2Engine @Inject constructor(
                 }
             }
             maybePushWbGain(gain)
+            maybePushShadingMap(result)
         }
     }
 
@@ -167,6 +170,29 @@ class Camera2Engine @Inject constructor(
             lastWbPushNs = now
             NativePipeline.setWbGain(gain)
         }
+    }
+
+    private fun maybePushShadingMap(result: TotalCaptureResult) {
+        val on = _settings.value.processing.lensShading
+        if (!on) { shadingUploaded = false; return }
+        val now = System.nanoTime()
+        // Shading changes slowly; refresh at most every 2s (and once on enable).
+        if (shadingUploaded && (now - lastShadingPushNs) / 1_000_000L < 2000L) return
+        val map = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP) ?: return
+        val cols = map.columnCount
+        val rows = map.rowCount
+        val rggb = FloatArray(cols * rows * 4)
+        map.copyGainFactors(rggb, 0)
+        // RGGB gain map -> per-pixel RGB gains (average the two greens).
+        val rgb = FloatArray(cols * rows * 3)
+        for (i in 0 until cols * rows) {
+            rgb[i * 3]     = rggb[i * 4]
+            rgb[i * 3 + 1] = (rggb[i * 4 + 1] + rggb[i * 4 + 2]) * 0.5f
+            rgb[i * 3 + 2] = rggb[i * 4 + 3]
+        }
+        NativePipeline.setShadingMap(rgb, cols, rows)
+        lastShadingPushNs = now
+        shadingUploaded = true
     }
 
     private val _activeSequence = MutableStateFlow<Sequence?>(null)
@@ -450,6 +476,12 @@ class Camera2Engine @Inject constructor(
         b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             if (p.videoStabilization) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
             else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        if (supports(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
+                CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)) {
+            b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                if (p.lensShading) CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
+                else CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_OFF)
+        }
 
         // --- Exposure ---
         val sensor = activeSensor
@@ -553,12 +585,22 @@ class Camera2Engine @Inject constructor(
             sc.focusPeaking, sc.peakingGain, sc.waveform,
         )
         pushColorMatrix()
+        pushProcessing()
     }
 
     /** Sensor IDT (camera RGB -> ACES AP1), or identity when disabled/unavailable. */
     private fun pushColorMatrix() {
         val matrix = if (_settings.value.acesIdt) computeIdtMatrix() else ColorMatrices.IDENTITY
         NativePipeline.setColorMatrix(matrix)
+    }
+
+    private fun pushProcessing() {
+        val p = _settings.value.processing
+        // Boolean toggles map to fixed shader amounts (sliders can expose these later).
+        val sharpen = if (p.edgeEnhancement) 0.6f else 0f
+        val denoise = if (p.noiseReduction) 0.5f else 0f
+        NativePipeline.setProcessing(if (p.hotPixel) 1 else 0, sharpen, denoise, p.lensShading)
+        if (!p.lensShading) NativePipeline.clearShadingMap()
     }
 
     private fun computeIdtMatrix(): FloatArray {

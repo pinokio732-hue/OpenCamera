@@ -81,6 +81,20 @@ object NativePipeline {
     external fun clearLut()
 
     /**
+     * Shader-side processing toggles applied to both preview and encoder:
+     * hotPixel (0/1) same-color-neighbor clamp, sharpen (0 = off) unsharp
+     * amount, denoise (0..1) spatial blend, lensShading gates the uploaded
+     * shading map (see [setShadingMap]).
+     */
+    external fun setProcessing(hotPixel: Int, sharpen: Float, denoise: Float, lensShading: Boolean)
+
+    /** Upload a cols*rows*3 RGB per-pixel gain map for lens shading correction. */
+    external fun setShadingMap(rgb: FloatArray, cols: Int, rows: Int)
+
+    /** Disable lens shading correction. */
+    external fun clearShadingMap()
+
+    /**
      * Copy the latest waveform ([WAVEFORM_COLS] x [WAVEFORM_ROWS], row 0 =
      * 0 IRE) into [out]. Returns a sequence number; unchanged = no new data.
      */

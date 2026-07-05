@@ -22,6 +22,10 @@ struct LookParams {
     // Per-channel white-balance gain applied right after debayer, before
     // colorMat. Identity = {1,1,1} (no WB correction).
     float wbGain[3] = {1.f, 1.f, 1.f};
+    int   hotPixel = 0;       // 0 off, 1 on
+    float sharpen  = 0.f;     // unsharp amount, 0 = off
+    float denoise  = 0.f;     // 0..1 spatial denoise blend, 0 = off
+    int   lensShadingOn = 0;  // 0 off, 1 on (applied only when a map is uploaded)
 };
 
 // GLES3 debayer + look pipeline. One context owned by the render thread, a
@@ -59,6 +63,9 @@ public:
     bool uploadLut(const float* data, int size);
     void clearLut();
 
+    bool uploadShadingMap(const float* rgb, int cols, int rows);
+    void clearShadingMap();
+
 private:
     GLuint compile(GLenum type, const char* src);
     // allowLut: only the preview draw samples the grading LUT; the encoder
@@ -81,6 +88,8 @@ private:
     int uPeak_ = -1, uPeakGain_ = -1, uRange_ = -1;
     int uColorMat_ = -1, uLutEnabled_ = -1, uLutSize_ = -1;
     int uWbGain_ = -1;
+    int uHotPixel_ = -1, uSharpen_ = -1, uDenoise_ = -1, uShading_ = -1;
+    GLuint shadingTex_ = 0; int shadingCols_ = 0, shadingRows_ = 0;
 
     GLuint lutTex_ = 0;
     int lutSize_ = 0;
