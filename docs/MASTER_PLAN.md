@@ -62,11 +62,16 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 Cut with the gimbal scope; tracking without motorized framing wasn't worth the complexity.
 A `SubjectTracker` interface remains a documented mod point only.
 
-## Step 6 — V9: Pro data & file management ⬜
-- Direct-to-SSD: SAF tree picker for USB-C drives, muxer opens via fd (`AMediaMuxer` fd ctor).
-- Bitrate ladder up to 400 Mbps 10-bit HEVC (Main10 when codec supports).
-- Slate: Scene/Take/Roll UI pre-roll, injected into MP4 metadata + JSON sidecar; auto-increment
-  take numbers; file naming `ROLL_SCENE_TAKE`.
+## Step 6 — V9: Pro data & file management 🔨
+- ✅ **V9a Slate**: Scene/Take/Roll UI, `ROLL_SCENE_TAKE` naming, JSON sidecar per clip,
+  auto-increment take, persisted via SettingsStore. Verified on-device (commit 33c98d8).
+  (MP4-embedded metadata deferred to V9c; sidecar `resolution` currently reports raw sensor
+  size, to be corrected to encoded output dims.)
+- ⬜ **V9b Bitrate/codec**: ladder up to 400 Mbps, explicit `KEY_PROFILE`/`KEY_LEVEL`
+  (8-bit Main), then 10-bit HEVC (Main10) best-effort with capability probe + 8-bit fallback
+  (needs a 10-bit encoder surface from the GL debayer).
+- ⬜ **V9c Direct-to-SSD**: SAF tree picker for USB-C drives (`ACTION_OPEN_DOCUMENT_TREE` +
+  persistable permission), muxer/gcsv open via fd from `openFileDescriptor`; MP4 metadata.
 
 ## Step 8 — V10: Remote controller, monitor & cloud ⬜
 - Embedded HTTP+WebSocket server (Ktor CIO) in `core-remote` module, serving a single-page
