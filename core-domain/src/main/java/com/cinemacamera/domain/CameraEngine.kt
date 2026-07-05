@@ -55,6 +55,12 @@ interface CameraEngine {
     /** Latest waveform, or null if none computed yet. Poll while displayed. */
     fun getWaveform(): WaveformData?
 
+    /**
+     * Peak audio level (0..1) per channel [L, R] since the last poll,
+     * updated ~10Hz while recording with audio enabled; [0f, 0f] otherwise.
+     */
+    val audioLevels: StateFlow<FloatArray>
+
     /** A→B focus pull over [durationMs] with smooth easing. Diopters. */
     fun startFocusPull(fromDiopters: Float, toDiopters: Float, durationMs: Long)
 

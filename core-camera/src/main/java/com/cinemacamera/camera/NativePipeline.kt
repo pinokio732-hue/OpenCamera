@@ -80,17 +80,27 @@ object NativePipeline {
      */
     external fun getWaveform(out: ByteArray): Long
 
-    /** Start HEVC encode of the live stream. */
+    /**
+     * Start HEVC encode of the live stream. When [audioEnabled] is true, a
+     * synced AAC-LC audio track is captured and muxed alongside the video
+     * (muxer start is deferred until both tracks are known); if the audio
+     * device fails to open, the native side silently falls back to
+     * video-only and [getAudioLevels] stays at zero.
+     */
     external fun startEncoder(
         path: String,
         outWidth: Int,
         outHeight: Int,
         fps: Int,
         bitrateBps: Int,
+        audioEnabled: Boolean,
     ): Boolean
 
     /** Stop encode, finalize the MP4. Returns frames written. */
     external fun stopEncoder(): Long
+
+    /** Peak audio level since the last call, [left, right], each in [0, 1]. */
+    external fun getAudioLevels(): FloatArray
 
     external fun framesEncoded(): Long
     external fun framesDropped(): Long

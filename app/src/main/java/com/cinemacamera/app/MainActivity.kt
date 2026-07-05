@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         if (grants[Manifest.permission.CAMERA] == true) {
-            viewModel.onPermissionsGranted()
+            viewModel.onPermissionsGranted(micGranted = grants[Manifest.permission.RECORD_AUDIO] == true)
         }
     }
 
@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
         requestPermissions.launch(
             arrayOf(
                 Manifest.permission.CAMERA,
+                Manifest.permission.RECORD_AUDIO,
                 Manifest.permission.BLUETOOTH_CONNECT
             )
         )

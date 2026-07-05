@@ -84,6 +84,8 @@ data class CaptureSettings(
     val acesIdt: Boolean = true,
     /** Installed .cube LUT name to preview-grade the viewfinder; null = off. */
     val previewLutName: String? = null,
+    /** Capture a synced AAC-LC audio track alongside the video. */
+    val audioEnabled: Boolean = true,
 )
 
 data class ScopeConfig(

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cinemacamera.app.MainViewModel
+import com.cinemacamera.domain.Timecode
+import kotlinx.coroutines.delay
 
 @Composable
 fun CameraScreen(viewModel: MainViewModel) {
@@ -52,9 +55,19 @@ fun CameraScreen(viewModel: MainViewModel) {
         val waveform by viewModel.waveform.collectAsState()
         val settings by viewModel.engine.settings.collectAsState()
         val deviceHealth by viewModel.deviceHealth.collectAsState()
+        val audioLevels by viewModel.engine.audioLevels.collectAsState()
 
         var chromeVisible by remember { mutableStateOf(true) }
         var activePanel by remember { mutableStateOf(ActivePanel.NONE) }
+
+        var runningTimecode by remember { mutableStateOf<Timecode?>(null) }
+        LaunchedEffect(isRecording) {
+            while (isRecording) {
+                runningTimecode = viewModel.currentTimecode()
+                delay(1000)
+            }
+            runningTimecode = null
+        }
 
         Box(
             modifier = Modifier
@@ -131,18 +144,30 @@ fun CameraScreen(viewModel: MainViewModel) {
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopStart)
             ) {
-                StatusStrip(
-                    viewModel = viewModel,
-                    probeReport = probeReport,
-                    engineState = engineState,
-                    stats = stats,
-                    settings = settings,
-                    gimbalState = gimbalState,
-                    sampleCount = sampleCount,
-                    isRecording = isRecording,
-                    uiMessage = uiMessage,
-                    deviceHealth = deviceHealth,
-                )
+                Column {
+                    StatusStrip(
+                        viewModel = viewModel,
+                        probeReport = probeReport,
+                        engineState = engineState,
+                        stats = stats,
+                        settings = settings,
+                        gimbalState = gimbalState,
+                        sampleCount = sampleCount,
+                        isRecording = isRecording,
+                        uiMessage = uiMessage,
+                        deviceHealth = deviceHealth,
+                        runningTimecode = runningTimecode,
+                    )
+                    if (isRecording || activePanel == ActivePanel.LENS) {
+                        VuMeter(
+                            levels = audioLevels,
+                            modifier = Modifier
+                                .background(StripBg)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .width(160.dp)
+                        )
+                    }
+                }
             }
 
             // --- RIGHT RAIL (record button, scope chips, panel launchers) ------------------------------------------------
@@ -203,6 +228,7 @@ private fun StatusStrip(
     isRecording: Boolean,
     uiMessage: String?,
     deviceHealth: com.cinemacamera.app.DeviceHealth,
+    runningTimecode: Timecode?,
 ) {
     Column(
         modifier = Modifier
@@ -225,6 +251,10 @@ private fun StatusStrip(
             if (isRecording) {
                 OverlayText("IMU $sampleCount")
                 Spacer(modifier = Modifier.width(12.dp))
+                if (runningTimecode != null) {
+                    OverlayText("TC $runningTimecode", color = AmberAccent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
             }
             val dotColor = when {
                 gimbalState.connected -> Color(0xFF2ECC71)

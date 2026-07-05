@@ -21,6 +21,13 @@ interface MotionCapture {
      */
     fun setFrameAnchor(frameTimestampNs: Long)
 
+    /**
+     * Record the take's start timecode ("HH:MM:SS:FF") as an optional
+     * `tc_start,<value>` header line in the exported .gcsv. Pass null to omit
+     * it. Safe to call any time before [stopSession].
+     */
+    fun setTimecodeStart(timecode: String?)
+
     /** Flush the .gcsv to disk. Returns the number of IMU samples written. */
     suspend fun stopSession(): Long
 }

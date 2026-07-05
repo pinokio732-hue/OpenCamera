@@ -28,6 +28,8 @@ import com.cinemacamera.domain.RecordingTarget
 import com.cinemacamera.domain.ScopeConfig
 import com.cinemacamera.domain.Sequence
 import com.cinemacamera.domain.SequenceTransport
+import com.cinemacamera.domain.Timecode
+import com.cinemacamera.domain.TimecodeSource
 import com.cinemacamera.domain.WaveformData
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -91,6 +93,7 @@ class MainViewModel @Inject constructor(
     private val presetsRepo: PresetsRepository,
     private val lutRepo: LutRepository,
     private val sequencesRepo: SequencesRepository,
+    private val timecodeSource: TimecodeSource,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -117,6 +120,9 @@ class MainViewModel @Inject constructor(
 
     /** Battery/thermal/storage HUD snapshot, polled every 5s. */
     val deviceHealth = MutableStateFlow(DeviceHealth())
+
+    /** Timecode captured at the start of the current/last take, null when never recorded. */
+    val recordingStartTimecode = MutableStateFlow<Timecode?>(null)
 
     private var permissionsGranted = false
     private var streamStarted = false
@@ -171,11 +177,17 @@ class MainViewModel @Inject constructor(
     }
 
     /** Once-only: kicks off HW probing, gimbal link, and the RAW stream. */
-    fun onPermissionsGranted() {
+    fun onPermissionsGranted(micGranted: Boolean = true) {
         if (permissionsGranted) return
         permissionsGranted = true
         viewModelScope.launch {
             probeReport.value = engine.initialize()
+            if (!micGranted) {
+                // Fall back to video-only; the native side never even sees a
+                // request to open the mic.
+                engine.applySettings(engine.settings.value.copy(audioEnabled = false))
+                uiMessage.value = "Microphone permission denied — recording video only"
+            }
             gimbal.start()
             if (!streamStarted) {
                 streamStarted = true
@@ -343,6 +355,9 @@ class MainViewModel @Inject constructor(
 
     // --- Recording ---------------------------------------------------------
 
+    /** Timecode of the running take, recomputed on demand for the HUD (time-of-day advances live). */
+    fun currentTimecode(): Timecode = timecodeSource.currentTimecode(engine.settings.value.fps)
+
     fun toggleRecording() {
         if (isRecording.value) {
             viewModelScope.launch {
@@ -354,7 +369,8 @@ class MainViewModel @Inject constructor(
                 }
                 val take = res.videoFile.nameWithoutExtension
                 val warn = if (imuSamples == 0L && res.frameCount > 0) " — WARNING: no IMU sync data" else ""
-                uiMessage.value = "$take: ${res.frameCount} frames, $imuSamples IMU samples$warn"
+                val tc = recordingStartTimecode.value?.let { " · TC $it" } ?: ""
+                uiMessage.value = "$take: ${res.frameCount} frames, $imuSamples IMU samples$warn$tc"
             }
         } else {
             viewModelScope.launch {
@@ -364,7 +380,11 @@ class MainViewModel @Inject constructor(
                 val videoFile = File(clipsDir, "TAKE_$timestamp.mp4")
                 val gcsvFile = File(clipsDir, "TAKE_$timestamp.gcsv")
 
+                val startTc = timecodeSource.currentTimecode(engine.settings.value.fps)
+                recordingStartTimecode.value = startTc
+
                 motion.startSession(gcsvFile)
+                motion.setTimecodeStart(startTc.toString())
                 engine.startRecording(RecordingTarget(videoFile, gcsvFile))
 
                 launch {

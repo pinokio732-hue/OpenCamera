@@ -5,7 +5,8 @@ add_library(cinemapipeline SHARED
         native_pipeline.cpp
         ring_buffer.cpp
         encoder.cpp
-        gl_debayer.cpp)
+        gl_debayer.cpp
+        audio_capture.cpp)
 
 target_compile_options(cinemapipeline PRIVATE -Wall -O2)
 
@@ -15,4 +16,5 @@ target_link_libraries(cinemapipeline
         EGL
         GLESv3
         mediandk
-        nativewindow)
+        nativewindow
+        aaudio)

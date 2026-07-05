@@ -1,5 +1,6 @@
 package com.cinemacamera.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,14 +23,23 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 // --- Shared palette -----------------------------------------------------
 
@@ -206,5 +216,56 @@ fun SidePanel(
         ) {
             content()
         }
+    }
+}
+
+/** Two thin stacked VU bars for [levels] = [left, right] peak, each in [0, 1]. */
+@Composable
+fun VuMeter(levels: FloatArray, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        VuBar(peakSample = levels.getOrElse(0) { 0f }, modifier = Modifier.fillMaxWidth())
+        Spacer(modifier = Modifier.height(2.dp))
+        VuBar(peakSample = levels.getOrElse(1) { 0f }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** One VU bar: an instant level fill plus a peak-hold marker that decays over ~1s. */
+@Composable
+private fun VuBar(peakSample: Float, modifier: Modifier = Modifier) {
+    var barLevel by remember { mutableFloatStateOf(0f) }
+    var peakHold by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(peakSample) {
+        if (peakSample > barLevel) barLevel = peakSample.coerceIn(0f, 1f)
+        if (peakSample > peakHold) peakHold = peakSample.coerceIn(0f, 1f)
+    }
+    // Continuous decay: the bar itself falls fast (~0.3s), the peak marker
+    // holds and falls slowly (~1s), like a hardware VU meter.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(16)
+            barLevel = (barLevel - 0.05f).coerceAtLeast(0f)
+            peakHold = (peakHold - 0.016f).coerceAtLeast(0f)
+        }
+    }
+
+    Canvas(modifier = modifier.height(5.dp)) {
+        drawRect(color = Color(0xFF222222), size = size)
+        val levelWidth = size.width * barLevel
+        if (levelWidth > 0f) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0xFF2ECC71), Color(0xFFFFEB3B), Color(0xFFE53935))
+                ),
+                size = Size(levelWidth, size.height),
+            )
+        }
+        val peakX = size.width * peakHold
+        drawLine(
+            color = Color.White,
+            start = Offset(peakX, 0f),
+            end = Offset(peakX, size.height),
+            strokeWidth = 2f,
+        )
     }
 }

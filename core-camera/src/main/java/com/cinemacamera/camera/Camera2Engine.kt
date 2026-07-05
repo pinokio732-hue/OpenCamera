@@ -72,6 +72,8 @@ class Camera2Engine @Inject constructor(
     override val sensors: StateFlow<List<SensorInfo>> = _sensors
     private val _settings = MutableStateFlow(CaptureSettings())
     override val settings: StateFlow<CaptureSettings> = _settings
+    private val _audioLevels = MutableStateFlow(floatArrayOf(0f, 0f))
+    override val audioLevels: StateFlow<FloatArray> = _audioLevels
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val restartLock = Mutex()
@@ -100,6 +102,7 @@ class Camera2Engine @Inject constructor(
     @Volatile private var lastTsNs = 0L
     private var recordingTarget: RecordingTarget? = null
     private var statsJob: Job? = null
+    private var audioLevelsJob: Job? = null
     private var rampJob: Job? = null
     private var sequenceJob: Job? = null
     private var nativeReady = false
@@ -717,6 +720,7 @@ class Camera2Engine @Inject constructor(
         var ok = withContext(Dispatchers.IO) {
             NativePipeline.startEncoder(
                 target.videoFile.absolutePath, ow, oh, cfg.fps, cfg.bitrateMbps * 1_000_000,
+                cfg.audioEnabled,
             )
         }
         if (!ok && cfg.encodeFullRes) {
@@ -726,6 +730,7 @@ class Camera2Engine @Inject constructor(
             ok = withContext(Dispatchers.IO) {
                 NativePipeline.startEncoder(
                     target.videoFile.absolutePath, ow, oh, cfg.fps, cfg.bitrateMbps * 1_000_000,
+                    cfg.audioEnabled,
                 )
             }
             if (ok) _state.value = _state.value.copy(message = "Full-res encode unsupported; using ${ow}x$oh")
@@ -736,13 +741,31 @@ class Camera2Engine @Inject constructor(
         }
         recording = true
         _state.value = _state.value.copy(phase = EnginePhase.RECORDING)
+        if (cfg.audioEnabled) startAudioLevelsPolling()
         if (_sequenceArmed.value && _activeSequence.value != null) playSequence()
+    }
+
+    private fun startAudioLevelsPolling() {
+        audioLevelsJob?.cancel()
+        audioLevelsJob = scope.launch {
+            while (isActive) {
+                _audioLevels.value = NativePipeline.getAudioLevels()
+                delay(100)
+            }
+        }
+    }
+
+    private fun stopAudioLevelsPolling() {
+        audioLevelsJob?.cancel()
+        audioLevelsJob = null
+        _audioLevels.value = floatArrayOf(0f, 0f)
     }
 
     override suspend fun stopRecording(): RecordingResult? {
         if (!recording) return null
         if (_sequenceArmed.value && _sequenceTransport.value == SequenceTransport.RUNNING) stopSequence()
         recording = false
+        stopAudioLevelsPolling()
         val target = recordingTarget ?: return null
         val frames = withContext(Dispatchers.IO) { NativePipeline.stopEncoder() }
         val durationMs = if (firstRecordedTsNs > 0) (lastTsNs - firstRecordedTsNs) / 1_000_000 else 0

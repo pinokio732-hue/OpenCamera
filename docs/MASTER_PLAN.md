@@ -37,7 +37,7 @@ git repo, MIT LICENSE, README, CONTRIBUTING, ARCHITECTURE, MODDING docs.
 - Battery / thermal / storage-remaining HUD with record-safe warnings.
 - In-app media browser: list takes, play back, show gcsv sample count.
 
-## Step 4 — V6: Audio, timecode & sync ⬜
+## Step 4 — V6: Audio, timecode & sync ✅
 - AudioRecord 48kHz (float where supported, USB-C mics via standard audio HAL), AAC track
   added to the native muxer; RECORD_AUDIO permission.
 - VU meters with peak hold in UI; headphone passthrough monitor toggle.

@@ -229,6 +229,14 @@ fun SettingsPanel(viewModel: MainViewModel, onClose: () -> Unit) {
             viewModel.updateSettings { it.copy(processing = it.processing.copy(videoStabilization = v)) }
         }
 
+        // --- AUDIO --------------------------------------------------------
+        SectionLabel("AUDIO")
+        SwitchRow(
+            label = "Record audio",
+            checked = settings.audioEnabled,
+            onCheckedChange = { v -> viewModel.updateSettings { it.copy(audioEnabled = v) } }
+        )
+
         // --- RECORDING --------------------------------------------------------
         SectionLabel("RECORDING")
         SwitchRow("Full-res encode", settings.encodeFullRes) { v ->

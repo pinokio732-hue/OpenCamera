@@ -57,6 +57,9 @@ class GcsvMotionCapture @Inject constructor(
 
     private var pendingGcsvFile: File? = null
 
+    @Volatile
+    private var timecodeStart: String? = null
+
     override fun startSession(gcsvFile: File) {
         if (sessionActive) return
 
@@ -72,6 +75,7 @@ class GcsvMotionCapture @Inject constructor(
         _sampleCount.value = 0L
         frameAnchorNs = null
         pendingGcsvFile = gcsvFile
+        timecodeStart = null
 
         val thread = HandlerThread("GcsvMotionCapture").apply { start() }
         handlerThread = thread
@@ -87,6 +91,10 @@ class GcsvMotionCapture @Inject constructor(
 
     override fun setFrameAnchor(frameTimestampNs: Long) {
         frameAnchorNs = frameTimestampNs
+    }
+
+    override fun setTimecodeStart(timecode: String?) {
+        timecodeStart = timecode
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -141,6 +149,7 @@ class GcsvMotionCapture @Inject constructor(
         val localAccelY = accelY
         val localAccelZ = accelZ
         val anchor = frameAnchorNs ?: (localGyroTs.firstOrNull() ?: 0L)
+        val tcStart = timecodeStart
 
         return withContext(Dispatchers.IO) {
             var rowCount = 0L
@@ -153,6 +162,7 @@ class GcsvMotionCapture @Inject constructor(
                 writer.write("tscale,0.000001\n")
                 writer.write("gscale,1.0\n")
                 writer.write("ascale,1.0\n")
+                if (tcStart != null) writer.write("tc_start,$tcStart\n")
                 writer.write("t,gx,gy,gz,ax,ay,az\n")
 
                 var aIdx = 0

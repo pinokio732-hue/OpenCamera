@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "audio_capture.h"
 #include "encoder.h"
 #include "gl_debayer.h"
 #include "log_util.h"
@@ -24,11 +25,19 @@ constexpr int WF_ROWS = 128;
 
 RingBuffer g_ring;
 VideoEncoder g_encoder;
+AudioCapture g_audio;
 GlDebayer g_gl;
 std::thread g_renderThread;
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_encoding{false};
+std::atomic<bool> g_audioEnabled{false};
 std::atomic<int64_t> g_framesEncoded{0};
+// Sensor timestamp (CLOCK_BOOTTIME ns) of the first encoded video frame, or
+// -1 if encoding hasn't produced one yet. Written only by the render thread;
+// read by the render thread (audio rebasing) and by stopEncoder()'s final
+// audio flush, which runs on the JNI caller's thread after the render thread
+// has already detached the encoder window (no concurrent writers by then).
+std::atomic<int64_t> g_firstPts{-1};
 
 // Commands handed to the render thread (EGL/GL state is thread-bound, so all
 // surface + texture changes execute there, between frames).
@@ -90,7 +99,30 @@ void computeWaveform(const uint8_t* raw, const SrcCfg& s) {
     g_wfSeq.fetch_add(1, std::memory_order_release);
 }
 
-void processCommands(int64_t* firstPts) {
+// Pops whatever the audio capture thread has produced and feeds it to the
+// video encoder: the AAC format (once, to add the muxer track) and any
+// queued samples, rebased to the video's firstPts timebase. Called every
+// render loop iteration while encoding audio, regardless of whether a video
+// frame popped this tick, so the bounded AudioCapture queue never backs up
+// during a ring stall.
+void pumpAudio() {
+    AMediaFormat* fmt = g_audio.takeFormat();
+    if (fmt) {
+        g_encoder.addAudioTrack(fmt);
+        AMediaFormat_delete(fmt);
+    }
+    const int64_t fp = g_firstPts.load(std::memory_order_relaxed);
+    AudioSample sample;
+    while (g_audio.popSample(&sample)) {
+        if (fp < 0) continue;  // pre-roll before the first encoded video frame
+        const int64_t muxPtsUs = sample.ptsUs - fp / 1000;
+        if (muxPtsUs < 0) continue;  // still pre-roll after rebasing
+        g_encoder.writeAudioSample(sample.data.data(), sample.data.size(), muxPtsUs,
+                                    sample.flags);
+    }
+}
+
+void processCommands() {
     std::unique_lock<std::mutex> l(g_cmdM);
     if (g_srcChange) {
         SrcCfg cfg = g_pendingSrc;
@@ -131,7 +163,7 @@ void processCommands(int64_t* firstPts) {
         g_ackCv.notify_all();
     }
     if (g_resetPts) {
-        *firstPts = -1;
+        g_firstPts.store(-1, std::memory_order_relaxed);
         g_resetPts = false;
     }
     if (g_lutChange) {
@@ -155,10 +187,10 @@ void renderLoop() {
         LOGE("renderLoop: no GL context, preview/encode disabled");
         return;
     }
-    int64_t firstPts = -1;
     int64_t frameIdx = 0;
     while (g_running.load(std::memory_order_acquire)) {
-        processCommands(&firstPts);
+        processCommands();
+        if (g_audioEnabled.load(std::memory_order_relaxed)) pumpAudio();
         uint8_t* data = nullptr;
         int64_t ts = 0;
         if (!g_ring.pop(&data, &ts, 50)) continue;
@@ -176,8 +208,12 @@ void renderLoop() {
             }
             if (drawPreviewThis) g_gl.drawPreview(look);
             if (encodeThis) {
-                if (firstPts < 0) firstPts = ts;
-                if (g_gl.drawEncoder(look, ts - firstPts)) {
+                int64_t fp = g_firstPts.load(std::memory_order_relaxed);
+                if (fp < 0) {
+                    fp = ts;
+                    g_firstPts.store(fp, std::memory_order_relaxed);
+                }
+                if (g_gl.drawEncoder(look, ts - fp)) {
                     g_framesEncoded.fetch_add(1, std::memory_order_relaxed);
                 }
                 g_encoder.drain(false);
@@ -303,15 +339,26 @@ Java_com_cinemacamera_camera_NativePipeline_getWaveform(JNIEnv* env, jobject, jb
 JNIEXPORT jboolean JNICALL
 Java_com_cinemacamera_camera_NativePipeline_startEncoder(JNIEnv* env, jobject, jstring jpath,
                                                          jint outW, jint outH, jint fps,
-                                                         jint bitrateBps) {
+                                                         jint bitrateBps, jboolean audioEnabled) {
     if (g_encoding.load() || !g_running.load()) return JNI_FALSE;
     const char* path = env->GetStringUTFChars(jpath, nullptr);
-    bool ok = g_encoder.start(path, outW, outH, fps, bitrateBps);
+
+    bool audioOk = false;
+    if (audioEnabled) {
+        audioOk = g_audio.start();
+        if (!audioOk) {
+            LOGW("Encoder: audio capture failed to start; recording video-only");
+        }
+    }
+
+    bool ok = g_encoder.start(path, outW, outH, fps, bitrateBps, audioOk);
     env->ReleaseStringUTFChars(jpath, path);
     if (!ok) {
+        if (audioOk) g_audio.stop();
         g_encoder.stop();
         return JNI_FALSE;
     }
+    g_audioEnabled.store(audioOk, std::memory_order_release);
     g_framesEncoded.store(0);
     {
         std::lock_guard<std::mutex> l(g_cmdM);
@@ -334,7 +381,21 @@ Java_com_cinemacamera_camera_NativePipeline_stopEncoder(JNIEnv*, jobject) {
         g_encDetach = true;
         g_ackCv.wait_for(l, std::chrono::milliseconds(1000), [] { return g_encDetached; });
     }
-    return g_encoder.stop();
+    if (g_audioEnabled.exchange(false)) {
+        g_audio.stop();  // signal stop -> join capture thread (self-flushes its AAC encoder)
+        pumpAudio();     // drain whatever's left in the audio queue into the muxer
+    }
+    return g_encoder.stop();  // existing video EOS drain + muxer stop
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_cinemacamera_camera_NativePipeline_getAudioLevels(JNIEnv* env, jobject) {
+    float l = 0.0f, r = 0.0f;
+    g_audio.getLevels(&l, &r);
+    jfloatArray arr = env->NewFloatArray(2);
+    jfloat vals[2] = {l, r};
+    env->SetFloatArrayRegion(arr, 0, 2, vals);
+    return arr;
 }
 
 JNIEXPORT jlong JNICALL

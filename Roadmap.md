@@ -100,7 +100,7 @@ Motion Waypoints: Program the gimbal to pan 45 degrees left while tilting up 10 
 
 
 
-Repeatable Moves: Save a gimbal movement profile so you can shoot the exact same camera move 5 times with different actors, then composite them together in After Effects.
+Repeatable Moves: Save a gimbal movement profile so you can shoot the exact same camera move 5 times with different actors, then composite them together in DaVinci Resolve.
 
 
 
@@ -137,24 +137,6 @@ Open Gate Sensor Readout: Recording the entire 4:3 or 3:2 sensor area instead of
 
 
 Anamorphic De-squeeze: If you attach a 1.33x or 1.55x anamorphic lens to the Vivo, the app digitally stretches the viewfinder in real-time so you can frame the shot properly.
-
-
-
-V8: AI Subject Tracking \& Framing (Gimbal + CV)
-
-The Goal: An autonomous camera operator.
-
-
-
-Computer Vision (OpenCV) Tracking: Draw a box around a subject on the screen.
-
-
-
-PID Controller Gimbal Loop: The app calculates the subject's offset from the center of the frame and sends micro-adjustments to the DJI gimbal motors to keep the subject perfectly framed as they run around.
-
-
-
-Rule of Thirds Tracking: Instead of dead-center tracking, offset the tracking algorithm to keep the subject in the left or right third of the frame for cinematic composition.
 
 
 
