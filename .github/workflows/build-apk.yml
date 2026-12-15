@@ -15,7 +15,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
@@ -29,3 +31,4 @@ jobs:
         with:
           name: CinemaCamera-APK
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
